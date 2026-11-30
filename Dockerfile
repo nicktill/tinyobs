@@ -36,9 +36,9 @@ WORKDIR /app
 # Copy binaries from builder
 COPY --from=builder /build/tinyobs-server .
 COPY --from=builder /build/tinyobs-example .
-# The dashboard is compiled into the binary. The scrape config is used when
-# TINYOBS_CONFIG points at it (docker-compose does); mount your own over it.
-COPY --from=builder /build/tinyobs.yml .
+# The dashboard is compiled into the binary. The config and rules are used
+# when TINYOBS_CONFIG points at them (docker-compose does); mount your own.
+COPY --from=builder /build/tinyobs.yml /build/rules.yml ./
 
 # Create data directory
 RUN mkdir -p /app/data && chmod 755 /app/data

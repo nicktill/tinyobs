@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nicktill/tinyobs/pkg/config"
 	"github.com/nicktill/tinyobs/pkg/labels"
-	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/sdk"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
 )
@@ -207,11 +209,11 @@ func TestAuthToken(t *testing.T) {
 // clean shutdown does not leave it looking down.
 func TestSelfScrape(t *testing.T) {
 	dir, addr := t.TempDir(), freeAddr(t)
-	sc, err := scrape.ParseConfig([]byte("scrape_configs:\n  - job_name: tinyobs\n    scrape_interval: 100ms\n    static_configs: [{targets: ['" + addr + "']}]\n"))
+	sc, err := config.Parse([]byte("scrape_configs:\n  - job_name: tinyobs\n    scrape_interval: 100ms\n    static_configs: [{targets: ['" + addr + "']}]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, stop, done := startServerWith(t, Config{Listen: addr, DataDir: dir, Scrape: sc})
+	base, stop, done := startServerWith(t, Config{Listen: addr, DataDir: dir, File: sc})
 
 	var res []map[string]any
 	for i := 0; i < 100 && len(res) == 0; i++ {
@@ -278,5 +280,97 @@ func TestEmbeddedDashboard(t *testing.T) {
 		if path == "/" && strings.Contains(string(b), "cdn.") {
 			t.Errorf("dashboard still loads from a CDN")
 		}
+	}
+}
+
+// TestAlerting runs a rule file end to end: the alert fires, is visible in
+// the API, and reaches an Alertmanager.
+func TestAlerting(t *testing.T) {
+	received := make(chan string, 10)
+	am := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		received <- r.URL.Path + " " + string(b)
+	}))
+	defer am.Close()
+
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "rules.yml"), []byte(`
+groups:
+  - name: demo
+    interval: 100ms
+    rules:
+      - record: answer
+        expr: vector(42)
+      - alert: AnswerIsSet
+        expr: answer > 0
+        annotations: {summary: "answer is {{ $value }}"}
+`), 0o644)
+	os.WriteFile(filepath.Join(dir, "tinyobs.yml"), []byte("rule_files: [rules.yml]\nalerting:\n  alertmanagers:\n    - static_configs: [{targets: ['"+strings.TrimPrefix(am.URL, "http://")+"']}]\n"), 0o644)
+	f, err := config.Load(filepath.Join(dir, "tinyobs.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, stop, done := startServerWith(t, Config{DataDir: t.TempDir(), File: f})
+	defer func() { stop(); <-done }()
+
+	select {
+	case got := <-received:
+		if !strings.HasPrefix(got, "/api/v2/alerts ") || !strings.Contains(got, `"alertname":"AnswerIsSet"`) || !strings.Contains(got, `"summary":"answer is 42"`) {
+			t.Fatalf("Alertmanager received %s", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no alert reached Alertmanager")
+	}
+	if r := promQuery(t, base, `ALERTS{alertname="AnswerIsSet", alertstate="firing"}`); len(r) != 1 {
+		t.Errorf("ALERTS = %v", r)
+	}
+	for path, want := range map[string]string{
+		"/api/v1/alerts": `"state":"firing"`,
+		"/api/v1/rules":  `"name":"answer"`,
+		"/metrics":       `tinyobs_rule_evaluations_total{rule_group="demo"}`,
+	} {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s: missing %s in %s", path, want, b)
+		}
+	}
+}
+
+func TestInvalidRuleFileStopsStartup(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "rules.yml"), []byte("groups:\n  - name: g\n    rules:\n      - alert: A\n        expr: 'sum(('\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "tinyobs.yml"), []byte("rule_files: [rules.yml]\n"), 0o644)
+	f, err := config.Load(filepath.Join(dir, "tinyobs.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = New(Config{DataDir: t.TempDir(), File: f, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err == nil || !strings.Contains(err.Error(), `rule A`) {
+		t.Fatalf("New = %v, want an error naming the rule", err)
+	}
+}
+
+// The shipped tinyobs.yml and rules.yml must load: they are what
+// `make server` and docker-compose run.
+func TestShippedConfigLoads(t *testing.T) {
+	f, err := config.Load("../../tinyobs.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{DataDir: t.TempDir(), File: f, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.DB().Close()
+	if n := len(srv.Rules()); n != 2 {
+		t.Errorf("rule groups = %d, want 2", n)
+	}
+	if n := len(srv.Targets()); n != 1 {
+		t.Errorf("targets = %d, want 1", n)
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nicktill/tinyobs/pkg/config"
 	"github.com/nicktill/tinyobs/pkg/labels"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
 )
@@ -47,7 +48,7 @@ type Manager struct {
 }
 
 // NewManager builds a target for every static target in cfg.
-func NewManager(db *tsdb.DB, cfg *Config, userAgent string, log *slog.Logger) *Manager {
+func NewManager(db *tsdb.DB, cfg *config.Config, userAgent string, log *slog.Logger) *Manager {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -128,14 +129,14 @@ type TargetStatus struct {
 }
 
 type target struct {
-	job       *JobConfig
+	job       *config.JobConfig
 	url       string
 	labels    labels.Labels // job, instance and static labels
 	client    *http.Client
 	userAgent string
 
 	// prev holds the series written by the last scrape that carried no
-	// explicit timestamp, keyed by labelsKey. They get staleness markers
+	// explicit timestamp, keyed by Labels.Key. They get staleness markers
 	// when they disappear. Only the scrape loop touches it.
 	prev map[string]labels.Labels
 
@@ -218,7 +219,7 @@ func (t *target) scrapeAndStore(ctx context.Context, db *tsdb.DB, log *slog.Logg
 			if s.HasT && *t.job.HonorTimestamps {
 				st = s.T
 			} else {
-				cur[labelsKey(lset)] = lset
+				cur[lset.Key()] = lset
 			}
 			app.Append(lset, st, s.V)
 		}
@@ -331,16 +332,4 @@ func (t *target) targetLabels(ls labels.Labels) labels.Labels {
 		ls = ls.Set(tl.Name, tl.Value)
 	}
 	return ls
-}
-
-// labelsKey is an exact, collision-free key for a label set.
-func labelsKey(ls labels.Labels) string {
-	var b strings.Builder
-	for _, l := range ls {
-		b.WriteString(l.Name)
-		b.WriteByte(0xff)
-		b.WriteString(l.Value)
-		b.WriteByte(0xff)
-	}
-	return b.String()
 }

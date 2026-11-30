@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/nicktill/tinyobs/pkg/labels"
@@ -471,16 +470,7 @@ func checkDuplicates(v Vector) error {
 }
 
 // labelsKey is an exact, collision-free key for a label set.
-func labelsKey(ls labels.Labels) string {
-	var b strings.Builder
-	for _, l := range ls {
-		b.WriteString(l.Name)
-		b.WriteByte(0xff)
-		b.WriteString(l.Value)
-		b.WriteByte(0xff)
-	}
-	return b.String()
-}
+func labelsKey(ls labels.Labels) string { return ls.Key() }
 
 // Binary operators.
 

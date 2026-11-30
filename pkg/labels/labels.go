@@ -186,6 +186,23 @@ func (ls Labels) Set(name, value string) Labels {
 	return out
 }
 
+// Key returns an exact, collision-free string for ls, for use as a map key.
+// Names and values are separated by a byte that cannot occur in UTF-8.
+func (ls Labels) Key() string {
+	n := 0
+	for _, l := range ls {
+		n += len(l.Name) + len(l.Value) + 2
+	}
+	b := make([]byte, 0, n)
+	for _, l := range ls {
+		b = append(b, l.Name...)
+		b = append(b, 0xff)
+		b = append(b, l.Value...)
+		b = append(b, 0xff)
+	}
+	return string(b)
+}
+
 // String formats ls in PromQL selector syntax, e.g. up{job="api"}.
 func (ls Labels) String() string {
 	var b strings.Builder

@@ -40,4 +40,7 @@ func (s *Server) selfMetrics(w http.ResponseWriter, _ *http.Request) {
 	}
 	s.retention.write(w)
 	s.httpMetrics.write(w)
+	if s.rules != nil {
+		s.rules.WriteMetrics(w)
+	}
 }

@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/nicktill/tinyobs/pkg/api"
+	"github.com/nicktill/tinyobs/pkg/config"
 	"github.com/nicktill/tinyobs/pkg/promql"
+	"github.com/nicktill/tinyobs/pkg/rules"
 	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
 	"github.com/nicktill/tinyobs/web"
@@ -37,8 +39,9 @@ type Config struct {
 	// WebDir serves the dashboard from disk instead of the copy compiled
 	// into the binary, so edits show up on reload. For UI development.
 	WebDir string
-	// Scrape lists targets to pull metrics from. Nil means none.
-	Scrape *scrape.Config
+	// File is the parsed configuration file: scrape targets, rule files and
+	// Alertmanagers. Nil means none of them.
+	File *config.Config
 	// AuthToken, when set, is required as "Authorization: Bearer <token>"
 	// on the write endpoints. Reads stay open so the dashboard and Grafana
 	// work unchanged; bind to localhost or a private network to protect them.
@@ -53,6 +56,7 @@ type Server struct {
 	db     *tsdb.DB
 	engine *promql.Engine
 	scrape *scrape.Manager
+	rules  *rules.Manager
 	http   *http.Server
 
 	httpMetrics *httpMetrics
@@ -81,8 +85,14 @@ func New(cfg Config) (*Server, error) {
 		engine:      promql.NewEngine(db, promql.EngineOptions{}),
 		httpMetrics: newHTTPMetrics(),
 	}
-	if cfg.Scrape != nil {
-		s.scrape = scrape.NewManager(db, cfg.Scrape, "TinyObs/"+Version, cfg.Logger)
+	if f := cfg.File; f != nil {
+		s.scrape = scrape.NewManager(db, f, "TinyObs/"+Version, cfg.Logger)
+		groups, err := rules.LoadFiles(f.RuleFiles, time.Duration(f.Global.EvaluationInterval))
+		if err != nil {
+			db.Close()
+			return nil, err
+		}
+		s.rules = rules.NewManager(db, s.engine, groups, rules.NewNotifier(f.Alerting, cfg.Logger), cfg.Logger)
 	}
 	s.http = &http.Server{
 		Addr:              cfg.Listen,
@@ -100,6 +110,14 @@ func (s *Server) DB() *tsdb.DB { return s.db }
 // Handler returns the server's HTTP handler. For tests.
 func (s *Server) Handler() http.Handler { return s.http.Handler }
 
+// Rules returns the state of every rule group.
+func (s *Server) Rules() []rules.GroupStatus {
+	if s.rules == nil {
+		return nil
+	}
+	return s.rules.Status()
+}
+
 // Targets returns the state of every scrape target.
 func (s *Server) Targets() []scrape.TargetStatus {
 	if s.scrape == nil {
@@ -110,7 +128,7 @@ func (s *Server) Targets() []scrape.TargetStatus {
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	(&api.API{DB: s.db, Engine: s.engine, BuildInfo: api.BuildInfo{Version: Version}, Auth: s.requireToken, Targets: s.Targets}).Register(mux)
+	(&api.API{DB: s.db, Engine: s.engine, BuildInfo: api.BuildInfo{Version: Version}, Auth: s.requireToken, Targets: s.Targets, Rules: s.Rules}).Register(mux)
 	mux.HandleFunc("GET /-/healthy", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "TinyObs is Healthy.")
 	})
@@ -174,6 +192,16 @@ func (s *Server) Run(ctx context.Context) error {
 			s.log.Info("scraping", "job", t.Job, "url", t.URL, "interval", t.ScrapeInterval)
 		}
 	}
+	if s.rules != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.rules.Run(bg)
+		}()
+		for _, g := range s.rules.Status() {
+			s.log.Info("evaluating rules", "group", g.Name, "file", g.File, "rules", len(g.Rules), "interval", g.Interval)
+		}
+	}
 
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()
@@ -182,8 +210,8 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	case err = <-errc:
 	}
-	// Stop scraping before the HTTP server, so a target that is TinyObs
-	// itself isn't recorded as down on the way out.
+	// Stop scraping and rule evaluation before the HTTP server, so a target
+	// that is TinyObs itself isn't recorded as down on the way out.
 	stopBG()
 	wg.Wait()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

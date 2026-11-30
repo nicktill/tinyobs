@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nicktill/tinyobs/pkg/scrape"
+	"github.com/nicktill/tinyobs/pkg/config"
 	"github.com/nicktill/tinyobs/pkg/server"
 )
 
@@ -32,12 +32,12 @@ func main() {
 		Logger:             log,
 	}
 	if path := os.Getenv("TINYOBS_CONFIG"); path != "" {
-		sc, err := scrape.LoadConfig(path)
+		f, err := config.Load(path)
 		if err != nil {
 			log.Error("loading config", "err", err)
 			os.Exit(2)
 		}
-		cfg.Scrape = sc
+		cfg.File = f
 	}
 	if _, err := os.Stat("./data/tinyobs"); err == nil && cfg.DataDir != "./data/tinyobs" {
 		log.Info("V1 data in ./data/tinyobs is not read by V2 and can be deleted")

@@ -1,0 +1,56 @@
+# Alerting rules for TinyObs and its scrape targets, loaded by tinyobs.yml.
+# The format is Prometheus's: https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/
+#
+# Firing alerts show in the dashboard's alerts view and in ALERTS{alertstate="firing"}.
+# To be notified, point alerting.alertmanagers in tinyobs.yml at an Alertmanager.
+
+groups:
+  - name: targets
+    rules:
+      - alert: TargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} target {{ $labels.instance }} is down"
+          description: "The last scrape failed; the targets view says why."
+
+  - name: tinyobs
+    rules:
+      # Data is being dropped: a series or per-metric limit was hit, labels
+      # were invalid, or a sender's clock went backwards.
+      - alert: TinyObsRejectingSamples
+        expr: sum by (instance, reason) (rate(tinyobs_samples_rejected_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TinyObs is rejecting {{ $value | humanize }} samples/s ({{ $labels.reason }})"
+          description: "/api/v1/status/tsdb lists the metrics with the most series."
+
+      # Data is about to be dropped.
+      - alert: TinyObsNearSeriesLimit
+        expr: tinyobs_series / tinyobs_series_limit > 0.8
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "TinyObs is at {{ $value | humanizePercentage }} of its series limit"
+
+      # Disk grows without bound if retention stops deleting old samples.
+      - alert: TinyObsRetentionFailing
+        expr: increase(tinyobs_retention_failures_total[3h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "TinyObs retention has failed {{ $value | humanize }} times in 3h; the log says why"
+
+      # A broken rule fails quietly: its alert can never fire.
+      - alert: TinyObsRuleEvaluationFailing
+        expr: sum by (instance, rule_group) (rate(tinyobs_rule_evaluation_failures_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rules in group {{ $labels.rule_group }} are failing; /api/v1/rules shows the error"

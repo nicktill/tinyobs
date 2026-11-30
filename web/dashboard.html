@@ -18,6 +18,7 @@
                 <button class="nav-tab active" onclick="switchView('dashboard')" id="dashboardTab">dashboard</button>
                 <button class="nav-tab" onclick="switchView('explore')" id="exploreTab">explore</button>
                 <button class="nav-tab" onclick="switchView('targets')" id="targetsTab">targets</button>
+                <button class="nav-tab" onclick="switchView('alerts')" id="alertsTab">alerts<span class="tab-count" id="firingCount" hidden></span></button>
             </nav>
             <div class="header-stats">
                 <div class="stat-item">
@@ -45,6 +46,7 @@
                                 <li><kbd>D</kbd> Dashboard view</li>
                                 <li><kbd>E</kbd> Explore view</li>
                                 <li><kbd>G</kbd> Targets view</li>
+                                <li><kbd>A</kbd> Alerts view</li>
                                 <li><kbd>R</kbd> Refresh current view</li>
                                 <li><kbd>T</kbd> Toggle theme</li>
                                 <li><kbd>/</kbd> Focus search (Explore)</li>
@@ -139,6 +141,21 @@
                         <canvas id="exploreChart"></canvas>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- Alerts View -->
+        <div id="alerts-view" class="view">
+            <div class="toolbar">
+                <div class="toolbar-left">
+                    <span class="badge" id="alertsSummary">-</span>
+                </div>
+                <div class="toolbar-right">
+                    <button class="primary" onclick="loadAlerts()">refresh</button>
+                </div>
+            </div>
+            <div id="alertsContent">
+                <div class="loading">Loading alerts</div>
             </div>
         </div>
 

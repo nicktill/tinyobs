@@ -223,8 +223,93 @@
                 loadDashboard();
             } else if (view === 'targets') {
                 loadTargets();
+            } else if (view === 'alerts') {
+                loadAlerts();
             } else {
                 loadMetrics();
+            }
+        }
+
+        // Alerts: pending and firing alerts, and the health of every rule,
+        // from /api/v1/rules. Rule errors matter as much as alerts: an alert
+        // whose expression fails can never fire.
+        function labelText(labels, skip = []) {
+            return Object.entries(labels || {})
+                .filter(([k]) => !skip.includes(k))
+                .map(([k, v]) => `${escapeHTML(k)}=${escapeHTML(v)}`).join(' ') || '-';
+        }
+
+        // The firing count on the alerts tab, refreshed with the header stats.
+        async function updateFiringCount() {
+            try {
+                const body = await (await fetch('/api/v1/alerts')).json();
+                const firing = body.data.alerts.filter((a) => a.state === 'firing').length;
+                const el = document.getElementById('firingCount');
+                el.textContent = firing;
+                el.hidden = firing === 0;
+            } catch (error) {
+                console.error('Alerts count error:', error);
+            }
+        }
+
+        async function loadAlerts() {
+            const container = document.getElementById('alertsContent');
+            const summary = document.getElementById('alertsSummary');
+            try {
+                const res = await fetch('/api/v1/rules');
+                const body = await res.json();
+                if (body.status !== 'success') throw new Error(body.error || res.statusText);
+                const groups = body.data.groups;
+                if (groups.length === 0) {
+                    summary.textContent = 'no rules';
+                    container.innerHTML = `
+                        <div class="empty-state">
+                            <p>no rules loaded</p>
+                            <p>list Prometheus rule files under rule_files in tinyobs.yml, then start TinyObs with<br><code>TINYOBS_CONFIG=tinyobs.yml go run ./cmd/server</code></p>
+                        </div>`;
+                    return;
+                }
+                const alerts = [];
+                const rules = [];
+                for (const g of groups) {
+                    for (const r of g.rules) {
+                        rules.push({ group: g.name, ...r });
+                        for (const a of r.alerts || []) alerts.push(a);
+                    }
+                }
+                const firing = alerts.filter((a) => a.state === 'firing').length;
+                const broken = rules.filter((r) => r.health === 'err').length;
+                summary.textContent = `${firing} firing · ${alerts.length - firing} pending · ${rules.length} rules${broken ? ` · ${broken} failing` : ''}`;
+                alerts.sort((a, b) => (a.state === b.state ? 0 : a.state === 'firing' ? -1 : 1) || Date.parse(a.activeAt) - Date.parse(b.activeAt));
+
+                const alertRows = alerts.map((a) => `<tr>
+                    <td><span class="health ${escapeHTML(a.state)}">${escapeHTML(a.state)}</span></td>
+                    <td class="endpoint">${escapeHTML(a.labels.alertname)}
+                        ${a.annotations.summary ? `<div class="alert-summary">${escapeHTML(a.annotations.summary)}</div>` : ''}</td>
+                    <td>${labelText(a.labels, ['alertname'])}</td>
+                    <td>${escapeHTML(formatValue(parseFloat(a.value)))}</td>
+                    <td>${ago(a.activeAt)}</td>
+                </tr>`).join('');
+                const alertsHtml = alerts.length
+                    ? `<table class="targets-table"><thead><tr><th>state</th><th>alert</th><th>labels</th><th>value</th><th>active since</th></tr></thead><tbody>${alertRows}</tbody></table>`
+                    : '<div class="empty-state" style="padding: 40px 0"><p>nothing pending or firing</p></div>';
+
+                const ruleRows = rules.map((r) => `<tr>
+                    <td>${escapeHTML(r.group)}</td>
+                    <td class="endpoint">${escapeHTML(r.name)}<div class="rule-expr">${escapeHTML(r.query)}</div>
+                        ${r.lastError ? `<div class="target-error">${escapeHTML(r.lastError)}</div>` : ''}</td>
+                    <td>${r.type === 'alerting' ? 'alert' : 'record'}</td>
+                    <td><span class="health ${escapeHTML(r.health)}">${escapeHTML(r.health)}</span></td>
+                    <td>${r.health === 'unknown' ? 'pending' : ago(r.lastEvaluation)}</td>
+                    <td>${r.health === 'unknown' ? '-' : (r.evaluationTime * 1000).toFixed(1) + ' ms'}</td>
+                </tr>`).join('');
+
+                container.innerHTML = `<div class="targets-wrap">${alertsHtml}
+                    <div class="section-title">rules</div>
+                    <table class="targets-table"><thead><tr><th>group</th><th>rule</th><th>type</th><th>health</th><th>last run</th><th>took</th></tr></thead><tbody>${ruleRows}</tbody></table></div>`;
+            } catch (error) {
+                summary.textContent = '-';
+                container.innerHTML = `<div class="empty-state"><p>failed to load rules: ${escapeHTML(error.message)}</p></div>`;
             }
         }
 
@@ -317,6 +402,7 @@
         }
 
         async function loadStats() {
+            updateFiringCount();
             try {
                 const [statsRes, storageRes] = await Promise.all([
                     v1Fetch('/v1/stats'),
@@ -1382,6 +1468,12 @@
                     switchView('explore');
                 }
 
+                // A for Alerts view
+                if ((e.key === 'a' || e.key === 'A') && !isInputField) {
+                    e.preventDefault();
+                    switchView('alerts');
+                }
+
                 // G for Targets view
                 if ((e.key === 'g' || e.key === 'G') && !isInputField) {
                     e.preventDefault();
@@ -1395,6 +1487,8 @@
                         refreshDashboard();
                     } else if (currentView === 'targets') {
                         loadTargets();
+                    } else if (currentView === 'alerts') {
+                        loadAlerts();
                     } else {
                         refreshMetrics();
                     }
@@ -1435,5 +1529,7 @@
                 refreshDashboard();
             } else if (currentView === 'targets') {
                 loadTargets();
+            } else if (currentView === 'alerts') {
+                loadAlerts();
             }
         }, 15000);

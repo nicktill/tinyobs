@@ -20,6 +20,7 @@ import (
 
 	"github.com/nicktill/tinyobs/pkg/labels"
 	"github.com/nicktill/tinyobs/pkg/promql"
+	"github.com/nicktill/tinyobs/pkg/rules"
 	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
 )
@@ -44,6 +45,9 @@ type API struct {
 	Auth func(http.HandlerFunc) http.HandlerFunc
 	// Targets lists scrape targets for /api/v1/targets. Nil means none.
 	Targets func() []scrape.TargetStatus
+	// Rules lists rule groups for /api/v1/rules and /api/v1/alerts. Nil
+	// means none.
+	Rules func() []rules.GroupStatus
 }
 
 // Register adds the API routes to mux.
@@ -59,6 +63,8 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/status/buildinfo", a.buildInfo)
 	mux.HandleFunc("GET /api/v1/status/tsdb", a.tsdbStatus)
 	mux.HandleFunc("GET /api/v1/targets", a.targets)
+	mux.HandleFunc("GET /api/v1/rules", a.rules)
+	mux.HandleFunc("GET /api/v1/alerts", a.alerts)
 	write := http.HandlerFunc(a.remoteWrite)
 	if a.Auth != nil {
 		write = a.Auth(write)
@@ -504,6 +510,101 @@ func (a *API) targets(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respond(w, map[string]any{"activeTargets": active, "droppedTargets": []any{}, "droppedTargetCounts": map[string]int{}})
+}
+
+type alertJSON struct {
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	State       rules.AlertState  `json:"state"`
+	ActiveAt    time.Time         `json:"activeAt"`
+	Value       string            `json:"value"`
+}
+
+func toAlertJSON(a rules.Alert) alertJSON {
+	ann := a.Annotations
+	if ann == nil {
+		ann = map[string]string{}
+	}
+	return alertJSON{a.Labels.Map(), ann, a.State, a.ActiveAt, strconv.FormatFloat(a.Value, 'e', -1, 64)}
+}
+
+type ruleJSON struct {
+	Type           string            `json:"type"`
+	Name           string            `json:"name"`
+	Query          string            `json:"query"`
+	Labels         map[string]string `json:"labels"`
+	Health         string            `json:"health"`
+	LastError      string            `json:"lastError"`
+	EvaluationTime float64           `json:"evaluationTime"`
+	LastEvaluation time.Time         `json:"lastEvaluation"`
+	// Alerting rules only.
+	State         rules.AlertState  `json:"state,omitempty"`
+	Duration      *float64          `json:"duration,omitempty"`
+	KeepFiringFor *float64          `json:"keepFiringFor,omitempty"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
+	Alerts        []alertJSON       `json:"alerts,omitempty"`
+}
+
+// rules serves /api/v1/rules, filtered by type=alert|record as in
+// Prometheus. Grafana reads it to list a Prometheus data source's rules.
+func (a *API) rules(w http.ResponseWriter, r *http.Request) {
+	typ := r.URL.Query().Get("type")
+	if typ != "" && typ != "alert" && typ != "record" {
+		respondError(w, errBadData, fmt.Errorf("invalid type %q: must be alert or record", typ))
+		return
+	}
+	groups := []map[string]any{}
+	if a.Rules != nil {
+		for _, g := range a.Rules() {
+			rs := []ruleJSON{}
+			for _, rl := range g.Rules {
+				if (typ == "alert" && rl.Kind != rules.KindAlerting) || (typ == "record" && rl.Kind != rules.KindRecording) {
+					continue
+				}
+				lb := rl.Labels
+				if lb == nil {
+					lb = map[string]string{}
+				}
+				j := ruleJSON{
+					Type: rl.Kind, Name: rl.Name, Query: rl.Expr, Labels: lb, Health: rl.Health, LastError: rl.LastError,
+					EvaluationTime: rl.EvaluationTime.Seconds(), LastEvaluation: rl.LastEvaluation,
+				}
+				if rl.Kind == rules.KindAlerting {
+					d, zero := rl.For.Seconds(), 0.0
+					j.State, j.Duration, j.KeepFiringFor = rl.State(), &d, &zero
+					j.Annotations = rl.Annotations
+					if j.Annotations == nil {
+						j.Annotations = map[string]string{}
+					}
+					j.Alerts = []alertJSON{}
+					for _, al := range rl.Alerts {
+						j.Alerts = append(j.Alerts, toAlertJSON(al))
+					}
+				}
+				rs = append(rs, j)
+			}
+			groups = append(groups, map[string]any{
+				"name": g.Name, "file": g.File, "rules": rs, "interval": g.Interval.Seconds(), "limit": 0,
+				"evaluationTime": g.EvaluationTime.Seconds(), "lastEvaluation": g.LastEvaluation,
+			})
+		}
+	}
+	respond(w, map[string]any{"groups": groups})
+}
+
+// alerts serves /api/v1/alerts: every pending and firing alert.
+func (a *API) alerts(w http.ResponseWriter, _ *http.Request) {
+	out := []alertJSON{}
+	if a.Rules != nil {
+		for _, g := range a.Rules() {
+			for _, rl := range g.Rules {
+				for _, al := range rl.Alerts {
+					out = append(out, toAlertJSON(al))
+				}
+			}
+		}
+	}
+	respond(w, map[string]any{"alerts": out})
 }
 
 // Result encoding.

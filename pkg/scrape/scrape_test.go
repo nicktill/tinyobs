@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nicktill/tinyobs/pkg/config"
 	"github.com/nicktill/tinyobs/pkg/labels"
 	"github.com/nicktill/tinyobs/pkg/promql"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
@@ -54,7 +55,7 @@ type harness struct {
 
 func newHarness(t *testing.T, yaml string) *harness {
 	t.Helper()
-	cfg, err := ParseConfig([]byte(yaml))
+	cfg, err := config.Parse([]byte(yaml))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/nicktill/tinyobs/pkg/labels"
 	"github.com/nicktill/tinyobs/pkg/promql"
+	"github.com/nicktill/tinyobs/pkg/rules"
 	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
 )
@@ -243,5 +244,58 @@ func TestTargets(t *testing.T) {
 	}
 	if code, _ := get(t, srv, "/api/v1/targets", url.Values{"state": {"bogus"}}); code != 400 {
 		t.Errorf("invalid state: code %d", code)
+	}
+}
+
+func TestRulesAndAlerts(t *testing.T) {
+	db, err := tsdb.Open(tsdb.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	active := time.Unix(1000, 0).UTC()
+	mux := http.NewServeMux()
+	(&API{DB: db, Engine: promql.NewEngine(db, promql.EngineOptions{}), Rules: func() []rules.GroupStatus {
+		return []rules.GroupStatus{{
+			Name: "g", File: "/etc/rules.yml", Interval: 30 * time.Second,
+			Rules: []rules.RuleStatus{
+				{Kind: rules.KindRecording, Name: "job:x", Expr: "sum(x)", Health: rules.HealthOK},
+				{Kind: rules.KindAlerting, Name: "Down", Expr: "up == 0", For: 5 * time.Minute, Health: rules.HealthOK,
+					Annotations: map[string]string{"summary": "down"},
+					Alerts:      []rules.Alert{{Labels: labels.FromStrings("alertname", "Down", "job", "db"), State: rules.StateFiring, ActiveAt: active, Value: 0}}},
+			},
+		}}
+	}}).Register(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	_, body := get(t, srv, "/api/v1/rules", nil)
+	g := body["data"].(map[string]any)["groups"].([]any)[0].(map[string]any)
+	if g["name"] != "g" || g["file"] != "/etc/rules.yml" || g["interval"] != 30.0 {
+		t.Errorf("group = %v", g)
+	}
+	rs := g["rules"].([]any)
+	rec, alert := rs[0].(map[string]any), rs[1].(map[string]any)
+	if rec["type"] != "recording" || rec["query"] != "sum(x)" || rec["health"] != "ok" || rec["alerts"] != nil {
+		t.Errorf("recording rule = %v", rec)
+	}
+	if alert["type"] != "alerting" || alert["state"] != "firing" || alert["duration"] != 300.0 {
+		t.Errorf("alerting rule = %v", alert)
+	}
+	a := alert["alerts"].([]any)[0].(map[string]any)
+	if a["state"] != "firing" || a["value"] != "0e+00" || a["activeAt"] != "1970-01-01T00:16:40Z" || a["labels"].(map[string]any)["job"] != "db" {
+		t.Errorf("alert = %v", a)
+	}
+
+	_, body = get(t, srv, "/api/v1/rules", url.Values{"type": {"record"}})
+	if rs := body["data"].(map[string]any)["groups"].([]any)[0].(map[string]any)["rules"].([]any); len(rs) != 1 {
+		t.Errorf("type=record: %v", rs)
+	}
+	if code, _ := get(t, srv, "/api/v1/rules", url.Values{"type": {"bogus"}}); code != 400 {
+		t.Errorf("invalid type: %d", code)
+	}
+	_, body = get(t, srv, "/api/v1/alerts", nil)
+	if as := body["data"].(map[string]any)["alerts"].([]any); len(as) != 1 {
+		t.Errorf("alerts = %v", as)
 	}
 }

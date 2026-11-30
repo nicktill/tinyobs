@@ -1,16 +1,17 @@
-# Scrape configuration for TinyObs. Load it with TINYOBS_CONFIG=tinyobs.yml.
+# Configuration for TinyObs. Load it with TINYOBS_CONFIG=tinyobs.yml.
 #
-# This is a subset of prometheus.yml: global scrape settings and
-# scrape_configs with static_configs. Settings TinyObs doesn't implement
-# (relabel_configs, service discovery, rule_files, ...) are rejected with an
-# error naming them, rather than ignored.
+# This is a subset of prometheus.yml: global settings, scrape_configs with
+# static_configs, rule_files, and alerting.alertmanagers. Settings TinyObs
+# doesn't implement (relabel_configs, service discovery, remote_write, ...)
+# are rejected with an error naming them, rather than ignored.
 
 global:
   scrape_interval: 15s
+  evaluation_interval: 15s
 
 scrape_configs:
   # TinyObs's own health: series count against the limits, rejected samples,
-  # request latency, retention. Try: rate(tinyobs_samples_rejected_total[5m]) > 0
+  # request latency, retention, rule evaluation.
   - job_name: tinyobs
     static_configs:
       - targets: [localhost:8080]
@@ -21,3 +22,15 @@ scrape_configs:
   #   static_configs:
   #     - targets: [localhost:9100]
   #       labels: {env: dev}
+
+# Recording and alerting rules, in Prometheus's format. Relative paths are
+# resolved against this file's directory; globs are allowed.
+rule_files:
+  - rules.yml
+
+# Where firing alerts are sent. Without this, alerts are still evaluated and
+# shown in the dashboard's alerts view and ALERTS series.
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: [localhost:9093]

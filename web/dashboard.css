@@ -163,6 +163,18 @@ button.primary:hover { background: var(--accent); color: var(--on-accent); borde
 .health.down::before { background: var(--bad); }
 .targets-wrap { overflow-x: auto; }
 
+/* alerts */
+.tab-count { margin-left: 6px; padding: 0 5px; font: 500 10px var(--mono); color: var(--on-accent); background: var(--bad); }
+.health.firing, .health.err { color: var(--bad); }
+.health.firing::before, .health.err::before { background: var(--bad); }
+.health.pending { color: var(--accent); }
+.health.pending::before { background: var(--accent); }
+.health.ok { color: var(--good); }
+.health.ok::before { background: var(--good); }
+.alert-summary { color: var(--fg); margin-top: 4px; word-break: break-word; }
+.section-title { font: 400 11px var(--mono); color: var(--faint); margin: 32px 0 0; text-transform: lowercase; }
+.rule-expr { color: var(--muted); word-break: break-all; margin-top: 4px; }
+
 /* states */
 .loading, .empty-state { padding: 96px 0; text-align: center; font: 400 13px var(--mono); color: var(--muted); }
 .loading::after { content: "▮"; color: var(--accent); margin-left: 6px; animation: blink 1.1s steps(1) infinite; }

@@ -1,13 +1,15 @@
-package scrape
+package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestParseConfig(t *testing.T) {
-	cfg, err := ParseConfig([]byte(`
+func TestParse(t *testing.T) {
+	cfg, err := Parse([]byte(`
 global:
   scrape_interval: 30s
   evaluation_interval: 1m
@@ -43,14 +45,14 @@ scrape_configs:
 }
 
 func TestParseConfigDefaults(t *testing.T) {
-	cfg, err := ParseConfig([]byte("scrape_configs:\n  - job_name: x\n    scrape_interval: 5s\n    static_configs: [{targets: ['a:1']}]\n"))
+	cfg, err := Parse([]byte("scrape_configs:\n  - job_name: x\n    scrape_interval: 5s\n    static_configs: [{targets: ['a:1']}]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if j := cfg.ScrapeConfigs[0]; time.Duration(j.ScrapeTimeout) != 5*time.Second {
 		t.Errorf("timeout is capped at the interval: %s", j.ScrapeTimeout)
 	}
-	if _, err := ParseConfig(nil); err != nil {
+	if _, err := Parse(nil); err != nil {
 		t.Errorf("empty config: %v", err)
 	}
 }
@@ -58,37 +60,77 @@ func TestParseConfigDefaults(t *testing.T) {
 func TestParseConfigErrors(t *testing.T) {
 	for _, tc := range []struct{ in, err string }{
 		{"scrape_configs:\n  - job_name: a\n    relabel_configs: []\n", "line 3: relabel_configs is not supported by TinyObs"},
-		{"rule_files: [a.yml]\n", "line 1: rule_files is not supported"},
+		{"remote_write: [{url: x}]\n", "line 1: remote_write is not supported"},
+		{"alerting:\n  alertmanagers:\n    - static_configs: [{targets: ['am:9093']}]\n      alert_relabel_configs: []\n", "line 4: alert_relabel_configs is not supported"},
+		{"alerting:\n  alertmanagers:\n    - api_version: v1\n      static_configs: [{targets: ['am:9093']}]\n", "only one"},
+		{"alerting:\n  alertmanagers:\n    - scheme: http\n", "no targets"},
+		{"rule_files: ['[']\n", "invalid pattern"},
 		{"scrape_configs:\n  - static_configs: []\n", "job_name is required"},
 		{"scrape_configs:\n  - job_name: a\n  - job_name: a\n", `job "a" is defined twice`},
 		{"scrape_configs:\n  - job_name: a\n    scrape_interval: 10s\n    scrape_timeout: 20s\n", "greater than scrape_interval"},
-		{"scrape_configs:\n  - job_name: a\n    scrape_interval: 10 seconds\n", "invalid duration"},
+		{"scrape_configs:\n  - job_name: a\n    scrape_interval: 10 seconds\n", "line 3: not a valid duration"},
 		{"scrape_configs:\n  - job_name: a\n    static_configs: [{targets: ['http://a:1/metrics']}]\n", "must be host:port"},
 		{"scrape_configs:\n  - job_name: a\n    static_configs: [{targets: ['a:1', 'a:1']}]\n", "listed twice"},
 		{"scrape_configs:\n  - job_name: a\n    static_configs: [{targets: ['a:1'], labels: {__x: y}}]\n", "invalid target label name"},
 		{"scrape_configs:\n  - job_name: a\n    scheme: ftp\n", "must be http or https"},
 		{"scrape_configs:\n  - job_name: a\n    metrics_path: metrics\n", "must start with /"},
 	} {
-		_, err := ParseConfig([]byte(tc.in))
+		_, err := Parse([]byte(tc.in))
 		if err == nil || !strings.Contains(err.Error(), tc.err) {
-			t.Errorf("ParseConfig(%q) error = %v, want one containing %q", tc.in, err, tc.err)
+			t.Errorf("Parse(%q) error = %v, want one containing %q", tc.in, err, tc.err)
 		}
 	}
 }
 
-func TestParseDuration(t *testing.T) {
+func TestDurations(t *testing.T) {
 	for in, want := range map[string]time.Duration{
 		"15s": 15 * time.Second, "1m30s": 90 * time.Second, "1d": 24 * time.Hour,
 		"2w": 14 * 24 * time.Hour, "500ms": 500 * time.Millisecond, "0": 0,
 	} {
-		got, err := ParseDuration(in)
-		if err != nil || time.Duration(got) != want {
-			t.Errorf("ParseDuration(%q) = %v, %v; want %v", in, got, err, want)
+		var d Duration
+		if err := DecodeStrict([]byte(in), &d); err != nil || time.Duration(d) != want {
+			t.Errorf("%q = %v, %v; want %v", in, d, err, want)
 		}
 	}
-	for _, in := range []string{"1.5s", "s", "1s1m", "-1s"} {
-		if _, err := ParseDuration(in); err == nil {
-			t.Errorf("ParseDuration(%q) succeeded", in)
+	for _, in := range []string{"1.5s", "s", "-1s", "10"} {
+		var d Duration
+		if err := DecodeStrict([]byte(in), &d); err == nil {
+			t.Errorf("%q parsed as %v", in, d)
 		}
+	}
+}
+
+func TestRuleFilesAndAlerting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "tinyobs.yml")
+	os.WriteFile(path, []byte(`
+global:
+  evaluation_interval: 30s
+rule_files: [rules/*.yml, /etc/abs.yml]
+alerting:
+  alertmanagers:
+    - path_prefix: /am/
+      static_configs: [{targets: ['a:9093', 'b:9093']}]
+`), 0o644)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "rules/*.yml"); cfg.RuleFiles[0] != want || cfg.RuleFiles[1] != "/etc/abs.yml" {
+		t.Errorf("rule files = %v", cfg.RuleFiles)
+	}
+	if time.Duration(cfg.Global.EvaluationInterval) != 30*time.Second {
+		t.Errorf("evaluation_interval = %v", cfg.Global.EvaluationInterval)
+	}
+	am := cfg.Alerting.Alertmanagers[0]
+	if urls := am.URLs(); len(urls) != 2 || urls[0] != "http://a:9093/am/api/v2/alerts" {
+		t.Errorf("urls = %v", urls)
+	}
+	if time.Duration(am.Timeout) != 10*time.Second {
+		t.Errorf("timeout = %v", am.Timeout)
+	}
+	empty, _ := Parse(nil)
+	if time.Duration(empty.Global.EvaluationInterval) != DefaultEvaluationInterval {
+		t.Errorf("default evaluation_interval = %v", empty.Global.EvaluationInterval)
 	}
 }
