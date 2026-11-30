@@ -33,10 +33,12 @@ Data persists in a Docker volume. The example app runs on port 3000 and sends me
 ### 1. Start the Server
 ```bash
 # Terminal 1
-go run ./cmd/server
+make server     # = TINYOBS_CONFIG=tinyobs.yml go run ./cmd/server
 ```
 
-Server starts on `http://localhost:8080`. Dashboard is available immediately.
+Server starts on `http://localhost:8080`. Dashboard is available immediately. `tinyobs.yml`
+tells it to scrape its own `/metrics`; add any other Prometheus endpoint there (it's a subset of
+`prometheus.yml`) and watch it in the **targets** view.
 
 ### 2. Run the Example App
 ```bash

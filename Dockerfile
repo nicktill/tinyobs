@@ -13,19 +13,21 @@ RUN go mod download
 # Copy source code
 COPY . .
 
-# Build both binaries
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+# Build both binaries for the platform being built (amd64 or arm64, set by
+# buildx), so the image runs natively on Apple Silicon and ARM servers.
+ARG TARGETOS=linux TARGETARCH=amd64
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags='-w -s' \
     -o tinyobs-server \
     ./cmd/server
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build \
     -ldflags='-w -s' \
     -o tinyobs-example \
     ./cmd/example
 
 # Runtime stage
-FROM alpine:latest
+FROM alpine:3.20
 
 RUN apk --no-cache add ca-certificates tzdata wget
 
@@ -34,7 +36,9 @@ WORKDIR /app
 # Copy binaries from builder
 COPY --from=builder /build/tinyobs-server .
 COPY --from=builder /build/tinyobs-example .
-COPY --from=builder /build/web ./web
+# The dashboard is compiled into the binary. The scrape config is used when
+# TINYOBS_CONFIG points at it (docker-compose does); mount your own over it.
+COPY --from=builder /build/tinyobs.yml .
 
 # Create data directory
 RUN mkdir -p /app/data && chmod 755 /app/data

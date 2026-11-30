@@ -5,9 +5,9 @@ build:
 	go build -o bin/tinyobs-server cmd/server/main.go
 	go build -o bin/tinyobs-example cmd/example/main.go
 
-# Start the ingest server
+# Start the server, scraping the targets in tinyobs.yml (itself, by default)
 server:
-	go run cmd/server/main.go
+	TINYOBS_CONFIG=tinyobs.yml go run ./cmd/server
 
 # Start the example application
 example:
@@ -49,11 +49,11 @@ docker-demo:
 
 # Show help
 help:
-	@echo "TinyObs - Lightweight Observability SDK"
+	@echo "TinyObs - a Prometheus-compatible metrics server"
 	@echo ""
 	@echo "Available commands:"
 	@echo "  Development:"
-	@echo "    make server    - Start the ingest server (port 8080)"
+	@echo "    make server    - Start the server (port 8080), scraping tinyobs.yml"
 	@echo "    make example   - Start the example app (port 3000)"
 	@echo "    make demo      - Start both server and example"
 	@echo "    make build     - Build all binaries"

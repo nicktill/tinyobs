@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TinyObs · metrics you can read end to end</title>
-<meta name="description" content="A Prometheus-compatible metrics server in about 6,500 lines of Go: PromQL verified against Prometheus's test suite, a Grafana-ready API, remote write, and storage with real cardinality and retention limits.">
+<meta name="description" content="A Prometheus-compatible metrics server in about 6,600 lines of Go: scraping, PromQL verified against Prometheus's test suite, a Grafana-ready API, remote write, and storage with real cardinality and retention limits.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='5' y='2' width='6' height='12' fill='%23f5a524'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/jetbrains-mono-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
@@ -22,9 +22,9 @@
 <main>
 <section class="hero"><div class="wrap">
   <div>
-    <p class="kicker">a prometheus-compatible metrics server in ~6,500 lines of go</p>
+    <p class="kicker">a prometheus-compatible metrics server in ~6,600 lines of go</p>
     <h1>Metrics you can read end to end.<span class="cursor" aria-hidden="true"></span></h1>
-    <p class="lede">PromQL verified against Prometheus's own test suite, a Grafana-ready API, remote write, and a storage engine with real cardinality and retention limits. One binary. No cluster.</p>
+    <p class="lede">Scrapes your /metrics endpoints from a prometheus.yml, answers PromQL verified against Prometheus's own test suite, serves a Grafana-ready API, accepts remote write, and stores it all with real cardinality and retention limits. One binary. No cluster.</p>
     <div class="actions">
       <a class="primary" href="docs/">[ read the docs ]</a>
       <a class="secondary" href="https://github.com/nicktill/tinyobs">github ↗</a>
@@ -63,13 +63,14 @@
     <h2>What's inside</h2>
     <p class="intro">The whole system, by package. Lines of Go, not counting tests, comments or blank lines. Every piece is small enough to read in one sitting.</p>
     <table class="sizes">
-      <tr><td>promql</td><td class="loc">2,820</td><td class="bar"><span style="width:100%"></span></td><td class="what">Lexer, parser and evaluator, checked against upstream promqltest</td></tr>
-      <tr><td>sdk</td><td class="loc">1,266</td><td class="bar"><span style="width:44.9%"></span></td><td class="what">Go client: counters, gauges, histograms, HTTP middleware</td></tr>
-      <tr><td>tsdb</td><td class="loc">920</td><td class="bar"><span style="width:32.6%"></span></td><td class="what">BadgerDB storage, label index, retention, cardinality limits</td></tr>
-      <tr><td>api</td><td class="loc">725</td><td class="bar"><span style="width:25.7%"></span></td><td class="what">Prometheus HTTP API and remote write</td></tr>
-      <tr><td>server</td><td class="loc">484</td><td class="bar"><span style="width:17.2%"></span></td><td class="what">Wiring, background retention, /metrics self-monitoring</td></tr>
-      <tr><td>labels</td><td class="loc">345</td><td class="bar"><span style="width:12.2%"></span></td><td class="what">Label sets, matchers, validation</td></tr>
-      <tr class="total"><td>total</td><td class="loc">6,560</td><td class="bar"></td><td class="what">Prometheus is roughly 50× larger.</td></tr>
+      <tr><td>promql</td><td class="loc">2,672</td><td class="bar"><span style="width:100%"></span></td><td class="what">Lexer, parser and evaluator, checked against upstream promqltest</td></tr>
+      <tr><td>tsdb</td><td class="loc">881</td><td class="bar"><span style="width:33.0%"></span></td><td class="what">BadgerDB storage, label index, retention, cardinality limits</td></tr>
+      <tr><td>sdk</td><td class="loc">875</td><td class="bar"><span style="width:32.7%"></span></td><td class="what">Go client: counters, gauges, histograms, HTTP middleware</td></tr>
+      <tr><td>api</td><td class="loc">727</td><td class="bar"><span style="width:27.2%"></span></td><td class="what">Prometheus HTTP API and remote write</td></tr>
+      <tr><td>scrape</td><td class="loc">658</td><td class="bar"><span style="width:24.6%"></span></td><td class="what">Scrape loops, text-format parser, staleness, prometheus.yml subset</td></tr>
+      <tr><td>server</td><td class="loc">452</td><td class="bar"><span style="width:16.9%"></span></td><td class="what">Wiring, retention, request metrics, /metrics self-monitoring</td></tr>
+      <tr><td>labels</td><td class="loc">308</td><td class="bar"><span style="width:11.5%"></span></td><td class="what">Label sets, matchers, validation</td></tr>
+      <tr class="total"><td>total</td><td class="loc">6,573</td><td class="bar"></td><td class="what">Prometheus is roughly 50× larger.</td></tr>
     </table>
   </div>
 </div></section>

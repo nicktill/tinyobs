@@ -21,13 +21,14 @@
 <div class="docs">
 <nav class="side" aria-label="Sections"><ol>
   <li><a href="#quick-start"><span>01</span>quick start</a></li>
-  <li><a href="#instrument"><span>02</span>instrument an app</a></li>
-  <li><a href="#remote-write"><span>03</span>remote write</a></li>
-  <li><a href="#promql"><span>04</span>promql</a></li>
-  <li><a href="#api"><span>05</span>http api</a></li>
-  <li><a href="#config"><span>06</span>configuration</a></li>
-  <li><a href="#limits"><span>07</span>cardinality &amp; retention</a></li>
-  <li><a href="#grafana"><span>08</span>grafana</a></li>
+  <li><a href="#scrape"><span>02</span>scrape targets</a></li>
+  <li><a href="#instrument"><span>03</span>instrument an app</a></li>
+  <li><a href="#remote-write"><span>04</span>remote write</a></li>
+  <li><a href="#promql"><span>05</span>promql</a></li>
+  <li><a href="#api"><span>06</span>http api</a></li>
+  <li><a href="#config"><span>07</span>configuration</a></li>
+  <li><a href="#limits"><span>08</span>cardinality &amp; retention</a></li>
+  <li><a href="#grafana"><span>09</span>grafana</a></li>
 </ol></nav>
 
 <main class="content">
@@ -36,15 +37,34 @@
 
 <section id="quick-start">
 <h2><span class="n">01</span>Quick start</h2>
-<p>TinyObs is one Go binary with an embedded store. There is nothing else to run. The dashboard and API both listen on port <code>8080</code>.</p>
+<p>TinyObs is one Go binary with an embedded store and dashboard. There is nothing else to run, and nothing is loaded from the internet. The dashboard and API both listen on port <code>8080</code>.</p>
 <div class="code"><span class="lang">docker</span><pre>git clone https://github.com/nicktill/tinyobs && cd tinyobs
 docker compose up -d</pre></div>
-<div class="code"><span class="lang">go 1.23+</span><pre>go run ./cmd/server</pre></div>
+<div class="code"><span class="lang">go 1.23+</span><pre>TINYOBS_CONFIG=tinyobs.yml go run ./cmd/server</pre></div>
 <p>To generate demo traffic, run the example app with <code>go run ./cmd/example</code> or <code>make docker-demo</code>, then open <code>http://localhost:8080</code>.</p>
 </section>
 
+<section id="scrape">
+<h2><span class="n">02</span>Scrape targets</h2>
+<p>TinyObs pulls from anything that exposes Prometheus metrics: client_golang, prom-client, the Python client, Micrometer, node_exporter. The config file is a subset of <code>prometheus.yml</code>, so existing <code>scrape_configs</code> work unchanged.</p>
+<div class="code"><span class="lang">tinyobs.yml</span><pre>global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: tinyobs          <span class="c"># TinyObs's own health</span>
+    static_configs:
+      - targets: [localhost:8080]
+  - job_name: api
+    sample_limit: 10000
+    static_configs:
+      - targets: [localhost:9100]
+        labels: {env: dev}</pre></div>
+<p>Scraping follows Prometheus's rules. Every series gets <code>job</code> and <code>instance</code>; a scraped label that collides with one is kept as <code>exported_job</code>, unless <code>honor_labels</code> is set. Each target also gets <code>up</code>, <code>scrape_duration_seconds</code> and <code>scrape_samples_scraped</code>, so <code>up == 0</code> finds failing targets. Supported per job: <code>scrape_interval</code>, <code>scrape_timeout</code>, <code>metrics_path</code>, <code>scheme</code>, <code>honor_labels</code>, <code>honor_timestamps</code>, <code>sample_limit</code> and <code>static_configs</code>.</p>
+<p>When a series disappears from a target, or the target stops answering, TinyObs writes a staleness marker. Queries stop returning the series at the next scrape instead of five minutes later.</p>
+<p>A setting TinyObs doesn't implement, such as <code>relabel_configs</code>, service discovery or <code>rule_files</code>, stops startup with an error naming it. Ignoring it would store different series than Prometheus would from the same file. The dashboard's <em>targets</em> view and <code>/api/v1/targets</code> show each target's health and its last error.</p>
+</section>
+
 <section id="instrument">
-<h2><span class="n">02</span>Instrument an app</h2>
+<h2><span class="n">03</span>Instrument an app</h2>
 <p>The Go SDK batches samples and pushes them every few seconds. The HTTP middleware records <code>http_requests_total</code> and <code>http_request_duration_seconds</code>, labelled by the route pattern your <code>ServeMux</code> matched, so IDs in URLs never become new series.</p>
 <div class="code"><span class="lang">main.go</span><pre>client, _ := sdk.New(sdk.ClientConfig{
     Service:  "my-app",
@@ -62,7 +82,7 @@ errors.Inc("type", "api_error")</pre></div>
 </section>
 
 <section id="remote-write">
-<h2><span class="n">03</span>Remote write</h2>
+<h2><span class="n">04</span>Remote write</h2>
 <p>Anything that speaks Prometheus remote write 1.0 can push to TinyObs: Prometheus, Grafana Alloy, the OpenTelemetry Collector, vmagent.</p>
 <div class="code"><span class="lang">prometheus.yml</span><pre>remote_write:
   - url: http://localhost:8080/api/v1/write</pre></div>
@@ -71,7 +91,7 @@ errors.Inc("type", "api_error")</pre></div>
 </section>
 
 <section id="promql">
-<h2><span class="n">04</span>PromQL</h2>
+<h2><span class="n">05</span>PromQL</h2>
 <p>The engine runs Prometheus's own <code>promqltest</code> suite (<code>make promql-compat</code>). A supported feature returns what Prometheus returns. Anything else is an explicit “not supported” error, never a guess.</p>
 <div class="two">
 <div><h3>supported</h3><ul>
@@ -93,7 +113,7 @@ errors.Inc("type", "api_error")</pre></div>
 </section>
 
 <section id="api">
-<h2><span class="n">05</span>HTTP API</h2>
+<h2><span class="n">06</span>HTTP API</h2>
 <p>Request parameters, response shapes and error types follow the <a href="https://prometheus.io/docs/prometheus/latest/querying/api/">Prometheus HTTP API</a>.</p>
 <table>
 <tr><th>endpoint</th><th>purpose</th></tr>
@@ -103,6 +123,7 @@ errors.Inc("type", "api_error")</pre></div>
 <tr><td><code>/api/v1/labels</code></td><td>Label names</td></tr>
 <tr><td><code>/api/v1/label/&lt;name&gt;/values</code></td><td>Values of one label</td></tr>
 <tr><td><code>/api/v1/metadata</code></td><td>Metric type and help text</td></tr>
+<tr><td><code>/api/v1/targets</code></td><td>Scrape targets, their health and last error</td></tr>
 <tr><td><code>/api/v1/status/tsdb</code></td><td>Series count and the heaviest metrics and labels</td></tr>
 <tr><td><code>POST /api/v1/write</code></td><td>Prometheus remote write 1.0</td></tr>
 <tr><td><code>POST /v1/ingest</code></td><td>Go SDK ingest</td></tr>
@@ -112,10 +133,11 @@ errors.Inc("type", "api_error")</pre></div>
 </section>
 
 <section id="config">
-<h2><span class="n">06</span>Configuration</h2>
+<h2><span class="n">07</span>Configuration</h2>
 <p>Configured with environment variables. Invalid values stop the server at startup rather than falling back to a default.</p>
 <table>
 <tr><th>variable</th><th>default</th><th>description</th></tr>
+<tr><td><code>TINYOBS_CONFIG</code></td><td>unset</td><td>Scrape config, a <code>prometheus.yml</code> subset</td></tr>
 <tr><td><code>TINYOBS_LISTEN</code></td><td>127.0.0.1:8080</td><td>Listen address. Loopback by default; the Docker image uses 0.0.0.0:8080</td></tr>
 <tr><td><code>PORT</code></td><td>8080</td><td>Port, when <code>TINYOBS_LISTEN</code> is unset</td></tr>
 <tr><td><code>TINYOBS_AUTH_TOKEN</code></td><td>unset</td><td>Bearer token required on the write endpoints</td></tr>
@@ -128,9 +150,9 @@ errors.Inc("type", "api_error")</pre></div>
 </section>
 
 <section id="limits">
-<h2><span class="n">07</span>Cardinality &amp; retention</h2>
+<h2><span class="n">08</span>Cardinality &amp; retention</h2>
 <p>Every unique label set is a series, and series are what cost memory and disk. TinyObs caps them twice. The global limit bounds the whole server. The per-metric limit stops one runaway label, such as a user ID, from using up the global budget for every other metric.</p>
-<p>Pushed series have no scrape to fail. When a service stops, its series keep their last value for the 5-minute lookback window, then drop out of instant queries.</p>
+<p>Scraped series end as soon as they disappear or their target goes down. Pushed series have no scrape to fail: when a service stops, they keep their last value for the 5-minute lookback window, then drop out of instant queries.</p>
 <p>Retention is time-based and runs hourly, without pausing ingestion. Disk use is predictable:</p>
 <div class="code"><span class="lang">sizing</span><pre>disk ≈ series × samples per series in the window × ~14 bytes
 
@@ -142,13 +164,14 @@ curl -s localhost:8080/api/v1/status/tsdb | jq '.data.seriesCountByMetricName'</
 </section>
 
 <section id="grafana">
-<h2><span class="n">08</span>Grafana</h2>
+<h2><span class="n">09</span>Grafana</h2>
 <p>Add a <strong>Prometheus</strong> data source with the URL <code>http://localhost:8080</code> (from a container, <code>http://host.docker.internal:8080</code>). Existing dashboards work, as long as their queries stay within the supported PromQL above.</p>
 </section>
 </main>
 
 <aside class="toc"><p>on this page</p><ol>
   <li><a href="#quick-start">Quick start</a></li>
+  <li><a href="#scrape">Scrape targets</a></li>
   <li><a href="#instrument">Instrument an app</a></li>
   <li><a href="#remote-write">Remote write</a></li>
   <li><a href="#promql">PromQL</a></li>

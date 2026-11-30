@@ -1,0 +1,23 @@
+# Scrape configuration for TinyObs. Load it with TINYOBS_CONFIG=tinyobs.yml.
+#
+# This is a subset of prometheus.yml: global scrape settings and
+# scrape_configs with static_configs. Settings TinyObs doesn't implement
+# (relabel_configs, service discovery, rule_files, ...) are rejected with an
+# error naming them, rather than ignored.
+
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # TinyObs's own health: series count against the limits, rejected samples,
+  # request latency, retention. Try: rate(tinyobs_samples_rejected_total[5m]) > 0
+  - job_name: tinyobs
+    static_configs:
+      - targets: [localhost:8080]
+
+  # Anything that exposes Prometheus metrics: client_golang, prom-client,
+  # prometheus_client (Python), Micrometer, node_exporter, ...
+  # - job_name: my-app
+  #   static_configs:
+  #     - targets: [localhost:9100]
+  #       labels: {env: dev}

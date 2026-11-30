@@ -10,9 +10,10 @@
 
 ![TinyObs dashboard](screenshots/dashboard.png)
 
-TinyObs is one Go binary with an embedded store. It speaks PromQL (verified against Prometheus's own
-test suite), serves the Prometheus HTTP API so Grafana works unchanged, accepts remote write, and
-enforces real cardinality and retention limits. The whole thing is about 6,500 lines of Go.
+TinyObs is one Go binary with an embedded store and dashboard. It scrapes `/metrics` endpoints from a
+`prometheus.yml`-style config, speaks PromQL (verified against Prometheus's own test suite), serves the
+Prometheus HTTP API so Grafana works unchanged, accepts remote write, and enforces real cardinality
+and retention limits. The whole thing is about 6,600 lines of Go.
 
 ## Quick start
 
@@ -21,7 +22,7 @@ git clone https://github.com/nicktill/tinyobs && cd tinyobs
 
 make docker-demo            # server + example app generating traffic
 # or, without Docker:
-go run ./cmd/server         # terminal 1
+make server                 # terminal 1: scrapes the targets in tinyobs.yml (TinyObs itself, by default)
 go run ./cmd/example        # terminal 2
 
 open http://localhost:8080  # dashboard
@@ -31,16 +32,40 @@ open http://localhost:8080  # dashboard
 
 | Package | Lines | What it does |
 |---|---:|---|
-| `pkg/promql` | 2,820 | Lexer, parser and evaluator, checked against upstream `promqltest` |
-| `pkg/sdk` | 1,266 | Go client: counters, gauges, histograms, HTTP middleware |
-| `pkg/tsdb` | 920 | BadgerDB storage, label index, retention, cardinality limits |
-| `pkg/api` | 725 | Prometheus HTTP API and remote write |
-| `pkg/server` | 484 | Wiring, background retention, `/metrics` self-monitoring |
-| `pkg/labels` | 345 | Label sets, matchers, validation |
+| `pkg/promql` | 2,672 | Lexer, parser and evaluator, checked against upstream `promqltest` |
+| `pkg/tsdb` | 881 | BadgerDB storage, label index, retention, cardinality limits |
+| `pkg/sdk` | 875 | Go client: counters, gauges, histograms, HTTP middleware |
+| `pkg/api` | 727 | Prometheus HTTP API and remote write |
+| `pkg/scrape` | 658 | Scrape loops, text-format parser, staleness, `prometheus.yml` subset |
+| `pkg/server` | 452 | Wiring, retention, request metrics, `/metrics` self-monitoring |
+| `pkg/labels` | 308 | Label sets, matchers, validation |
 
-Lines of Go excluding tests, comments and blank lines. `web/` holds the dashboard, `site/` the website.
+Lines of Go excluding tests, comments and blank lines. `web/` holds the dashboard (compiled into the
+binary, with Chart.js vendored, so it works offline), `site/` the website.
 
 ## Getting metrics in
+
+**Scraping.** Anything that exposes Prometheus metrics (client_golang, prom-client, the Python client,
+Micrometer, node_exporter) can be scraped. The config is a subset of `prometheus.yml`, so existing
+`scrape_configs` work as they are:
+
+```yaml
+# tinyobs.yml; start with TINYOBS_CONFIG=tinyobs.yml
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: api
+    static_configs:
+      - targets: [localhost:9100]
+        labels: {env: dev}
+```
+
+Scraping follows Prometheus's semantics: `job` and `instance` labels (a conflicting scraped label is
+kept as `exported_job`, unless `honor_labels`), `up` and `scrape_duration_seconds` per target,
+`sample_limit`, and staleness markers. A series that disappears from a target, or a target that goes
+down, stops being returned at the next scrape instead of lingering for five minutes. A setting
+TinyObs doesn't implement (`relabel_configs`, service discovery) is an error naming it, never
+silently ignored. The dashboard's targets view, and `/api/v1/targets`, show why a target is failing.
 
 **Go SDK.** Instruments update memory; the client reports every series once per flush interval.
 
@@ -90,6 +115,7 @@ The dashboard's chart view takes any PromQL expression too:
 | `/api/v1/query`, `/api/v1/query_range` | PromQL |
 | `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values` | Series and label discovery |
 | `/api/v1/metadata` | Metric type and help text |
+| `/api/v1/targets` | Scrape targets: health, last error, duration |
 | `/api/v1/status/tsdb`, `/api/v1/status/buildinfo` | Heaviest metrics and labels, version |
 | `POST /api/v1/write` | Prometheus remote write 1.0 |
 | `POST /v1/ingest` | Go SDK ingest |
@@ -116,11 +142,25 @@ Prometheus's test suite). Anything else is an explicit "not supported" error, ne
   `tinyobs_samples_rejected_total{reason}` on `/metrics`; `/api/v1/status/tsdb` names the metric
   responsible.
 - **Queries.** Each query is limited in samples loaded and time taken, and at most 8 run at once.
+- **Scrapes.** `sample_limit` per job fails a scrape that would flood storage; a response is
+  capped at 64 MiB.
+
+**Self-monitoring.** `/metrics` reports series against both limits, rejected samples by reason,
+request latency per route (`tinyobs_http_request_duration_seconds`), and retention health. The default
+`tinyobs.yml` scrapes TinyObs itself, so these are queryable in its own dashboard:
+
+```promql
+rate(tinyobs_samples_rejected_total[5m]) > 0                     # data is being dropped
+tinyobs_series / tinyobs_series_limit > 0.8                      # about to be
+time() - tinyobs_retention_last_success_timestamp_seconds > 7200 # disk will grow
+histogram_quantile(0.99, sum by (le, handler) (rate(tinyobs_http_request_duration_seconds_bucket[5m])))
+```
 
 ## Configuration
 
 | Variable | Default | Description |
 |---|---|---|
+| `TINYOBS_CONFIG` | unset | Scrape config file (`prometheus.yml` subset, see `tinyobs.yml`) |
 | `TINYOBS_LISTEN` | `127.0.0.1:8080` | Listen address. The Docker image uses `0.0.0.0:8080` |
 | `PORT` | `8080` | Port, when `TINYOBS_LISTEN` is unset |
 | `TINYOBS_AUTH_TOKEN` | unset | Bearer token required on `/api/v1/write` and `/v1/ingest` |
@@ -129,14 +169,16 @@ Prometheus's test suite). Anything else is an explicit "not supported" error, ne
 | `TINYOBS_MAX_SERIES` | `50000` | Total series limit |
 | `TINYOBS_MAX_SERIES_PER_METRIC` | `10000` | Series limit per metric name |
 | `TINYOBS_MAX_MEMORY_MB` | `64` | Storage memory budget |
+| `TINYOBS_WEB_DIR` | unset | Serve the dashboard from this directory instead of the binary, for UI work |
 
 **Security.** Reads are open so the dashboard and Grafana need no setup. TinyObs listens on loopback
 by default and warns if it's exposed without a token. To accept writes from other hosts, set
 `TINYOBS_AUTH_TOKEN` (the SDK sends it from `ClientConfig.APIKey`, Prometheus from
 `remote_write.authorization`) and keep the port on a private network.
 
-**Staleness.** Pushed series have no scrape to fail: when a service stops, its series keep their last
-value for the 5-minute lookback window, then drop out of instant queries.
+**Staleness.** Scraped series end the moment they disappear or their target goes down. Pushed series
+(SDK, remote write) have no scrape to fail: when a service stops, they keep their last value for the
+5-minute lookback window, then drop out of instant queries.
 
 ## When to use it
 
