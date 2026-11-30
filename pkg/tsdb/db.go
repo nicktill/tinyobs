@@ -420,6 +420,17 @@ func (a *Appender) Commit() (CommitResult, error) {
 	}
 
 	for _, p := range a.samples {
+		if IsStaleNaN(p.v) {
+			// A staleness marker ends a series; it never starts one. The
+			// series may have been rejected (by a limit, say) when it was
+			// first seen, and should not be created now.
+			db.mu.RLock()
+			known := db.lookup(p.lset) != nil
+			db.mu.RUnlock()
+			if !known {
+				continue
+			}
+		}
 		s, isNew, err := db.getOrCreate(p.lset)
 		switch {
 		case errors.Is(err, ErrTooManySeries):

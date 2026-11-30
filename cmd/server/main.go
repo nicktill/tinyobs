@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/server"
 )
 
@@ -26,9 +27,17 @@ func main() {
 		MaxSeries:          int(envInt(log, "TINYOBS_MAX_SERIES", 50_000)),
 		MaxSeriesPerMetric: int(envInt(log, "TINYOBS_MAX_SERIES_PER_METRIC", 10_000)),
 		MemoryMB:           envInt(log, "TINYOBS_MAX_MEMORY_MB", 64),
-		WebDir:             env("TINYOBS_WEB_DIR", "./web"),
+		WebDir:             os.Getenv("TINYOBS_WEB_DIR"), // unset: the dashboard compiled into the binary
 		AuthToken:          os.Getenv("TINYOBS_AUTH_TOKEN"),
 		Logger:             log,
+	}
+	if path := os.Getenv("TINYOBS_CONFIG"); path != "" {
+		sc, err := scrape.LoadConfig(path)
+		if err != nil {
+			log.Error("loading config", "err", err)
+			os.Exit(2)
+		}
+		cfg.Scrape = sc
 	}
 	if _, err := os.Stat("./data/tinyobs"); err == nil && cfg.DataDir != "./data/tinyobs" {
 		log.Info("V1 data in ./data/tinyobs is not read by V2 and can be deleted")

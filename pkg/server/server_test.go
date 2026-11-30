@@ -13,25 +13,41 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nicktill/tinyobs/pkg/labels"
+	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/sdk"
+	"github.com/nicktill/tinyobs/pkg/tsdb"
 )
 
-func startServer(t *testing.T, dir string) (string, context.CancelFunc, <-chan error) {
+func freeAddr(t *testing.T) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr := ln.Addr().String()
-	ln.Close()
-	srv, err := New(Config{Listen: addr, DataDir: dir, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+func startServer(t *testing.T, dir string) (string, context.CancelFunc, <-chan error) {
+	t.Helper()
+	return startServerWith(t, Config{DataDir: dir})
+}
+
+func startServerWith(t *testing.T, cfg Config) (string, context.CancelFunc, <-chan error) {
+	t.Helper()
+	if cfg.Listen == "" {
+		cfg.Listen = freeAddr(t)
+	}
+	cfg.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Run(ctx) }()
-	base := "http://" + addr
+	base := "http://" + cfg.Listen
 	for i := 0; i < 100; i++ {
 		if resp, err := http.Get(base + "/-/ready"); err == nil {
 			resp.Body.Close()
@@ -143,7 +159,11 @@ func TestSelfMetrics(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	for _, want := range []string{"tinyobs_series 0", `tinyobs_samples_rejected_total{reason="series_limit"} 0`, "tinyobs_series_per_metric_limit 10000"} {
+	for _, want := range []string{
+		"tinyobs_series 0", `tinyobs_samples_rejected_total{reason="series_limit"} 0`, "tinyobs_series_per_metric_limit 10000",
+		`tinyobs_http_request_duration_seconds_bucket{handler="/-/ready",le="+Inf"}`, `tinyobs_http_requests_total{code="200",handler="/-/ready"}`,
+		"tinyobs_retention_failures_total 0",
+	} {
 		if !strings.Contains(string(body), want) {
 			t.Errorf("missing %q in:\n%s", want, body)
 		}
@@ -179,5 +199,84 @@ func TestAuthToken(t *testing.T) {
 	}
 	if c := do("GET", "/api/v1/query?query=up", ""); c != http.StatusOK {
 		t.Errorf("reads should stay open: %d", c)
+	}
+}
+
+// TestSelfScrape runs TinyObs scraping its own /metrics, the way Prometheus's
+// default configuration does: its health becomes queryable with PromQL, and a
+// clean shutdown does not leave it looking down.
+func TestSelfScrape(t *testing.T) {
+	dir, addr := t.TempDir(), freeAddr(t)
+	sc, err := scrape.ParseConfig([]byte("scrape_configs:\n  - job_name: tinyobs\n    scrape_interval: 100ms\n    static_configs: [{targets: ['" + addr + "']}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, stop, done := startServerWith(t, Config{Listen: addr, DataDir: dir, Scrape: sc})
+
+	var res []map[string]any
+	for i := 0; i < 100 && len(res) == 0; i++ {
+		res = promQuery(t, base, `tinyobs_http_requests_total{job="tinyobs", handler="/metrics", code="200"} > 0`)
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(res) != 1 {
+		t.Fatalf("TinyObs did not scrape its own request metrics: %v", res)
+	}
+	if r := promQuery(t, base, `up{job="tinyobs"}`); len(r) != 1 || r[0]["value"].([]any)[1] != "1" {
+		t.Fatalf("up = %v", r)
+	}
+	resp, err := http.Get(base + "/api/v1/targets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(b), `"health":"up"`) || !strings.Contains(string(b), `"scrapePool":"tinyobs"`) {
+		t.Fatalf("targets: %s", b)
+	}
+
+	stop()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	db, err := tsdb.Open(tsdb.Options{Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	series, err := db.Select(context.Background(), 0, time.Now().UnixMilli(), 0,
+		labels.MustNewMatcher(labels.MatchEqual, "__name__", "up"))
+	if err != nil || len(series) != 1 {
+		t.Fatalf("up series: %v %v", series, err)
+	}
+	for _, smp := range series[0].Samples {
+		if smp.V != 1 {
+			t.Fatalf("up was recorded as %v; shutdown must not record the target as down", smp.V)
+		}
+	}
+}
+
+// The dashboard is compiled in: it is served without a web directory on
+// disk, and loads nothing from a CDN.
+func TestEmbeddedDashboard(t *testing.T) {
+	base, cancel, done := startServer(t, t.TempDir())
+	defer func() { cancel(); <-done }()
+	for path, want := range map[string]string{
+		"/":                                  "<title>",
+		"/web/dashboard.js":                  "function",
+		"/web/vendor/chart-4.4.0.umd.min.js": "Chart.js v4.4.0",
+		"/web/fonts/inter-latin-400-normal.woff2": "",
+	} {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || !strings.Contains(string(b), want) {
+			t.Errorf("%s: status %d, %d bytes", path, resp.StatusCode, len(b))
+		}
+		if path == "/" && strings.Contains(string(b), "cdn.") {
+			t.Errorf("dashboard still loads from a CDN")
+		}
 	}
 }

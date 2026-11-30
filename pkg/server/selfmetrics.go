@@ -38,4 +38,6 @@ func (s *Server) selfMetrics(w http.ResponseWriter, _ *http.Request) {
 	for _, r := range reasons {
 		fmt.Fprintf(w, "tinyobs_samples_rejected_total{reason=%q} %d\n", r, st.SamplesRejected[r])
 	}
+	s.retention.write(w)
+	s.httpMetrics.write(w)
 }

@@ -5,8 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TinyObs · dashboard</title>
     <link rel="icon" type="image/svg+xml" href="/web/favicon.svg">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+    <script src="/web/vendor/chart-4.4.0.umd.min.js"></script>
+    <script src="/web/vendor/chartjs-adapter-date-fns-3.0.0.bundle.min.js"></script>
     <link rel="preload" href="/web/fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/web/dashboard.css">
 </head>
@@ -17,6 +17,7 @@
             <nav class="nav-tabs">
                 <button class="nav-tab active" onclick="switchView('dashboard')" id="dashboardTab">dashboard</button>
                 <button class="nav-tab" onclick="switchView('explore')" id="exploreTab">explore</button>
+                <button class="nav-tab" onclick="switchView('targets')" id="targetsTab">targets</button>
             </nav>
             <div class="header-stats">
                 <div class="stat-item">
@@ -43,6 +44,7 @@
                             <ul>
                                 <li><kbd>D</kbd> Dashboard view</li>
                                 <li><kbd>E</kbd> Explore view</li>
+                                <li><kbd>G</kbd> Targets view</li>
                                 <li><kbd>R</kbd> Refresh current view</li>
                                 <li><kbd>T</kbd> Toggle theme</li>
                                 <li><kbd>/</kbd> Focus search (Explore)</li>
@@ -72,7 +74,7 @@
                     </select>
                     <label>
                         <input type="checkbox" id="hideSystemMetrics" onchange="filterDashboard()" checked>
-                        <span>hide go_ / process_</span>
+                        <span>hide runtime &amp; scrape</span>
                     </label>
                     <select id="chartsPerServiceSelect" onchange="setChartsPerService()" title="Charts per service">
                         <option value="6">6 per service</option>
@@ -137,6 +139,21 @@
                         <canvas id="exploreChart"></canvas>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- Targets View -->
+        <div id="targets-view" class="view">
+            <div class="toolbar">
+                <div class="toolbar-left">
+                    <span class="badge" id="targetsSummary">-</span>
+                </div>
+                <div class="toolbar-right">
+                    <button class="primary" onclick="loadTargets()">refresh</button>
+                </div>
+            </div>
+            <div id="targetsContent">
+                <div class="loading">Loading targets</div>
             </div>
         </div>
     </div>

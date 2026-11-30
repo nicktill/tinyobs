@@ -194,6 +194,25 @@ func TestInvalidLabelsAndSeriesLimit(t *testing.T) {
 	}
 }
 
+// A staleness marker ends a series but never creates one, so marking a
+// series that was rejected by a limit doesn't sneak it past the limit.
+func TestStaleMarkerDoesNotCreateSeries(t *testing.T) {
+	db := openTest(t, Options{InMemory: true, MaxSeries: 1})
+	app := db.Appender()
+	app.Append(labels.FromStrings("__name__", "a"), 1, 1)
+	app.Append(labels.FromStrings("__name__", "b"), 1, 1) // over the cap
+	app.Append(labels.FromStrings("__name__", "a"), 2, StaleNaN)
+	app.Append(labels.FromStrings("__name__", "b"), 2, StaleNaN)
+	app.Append(labels.FromStrings("__name__", "never_seen"), 2, StaleNaN)
+	res := commit(t, app)
+	if res.Appended != 2 || res.Rejected[ReasonSeriesCap] != 1 || res.NumRejected() != 1 {
+		t.Fatalf("result = %+v", res)
+	}
+	if n := db.Stats().NumSeries; n != 1 {
+		t.Fatalf("series = %d, want 1", n)
+	}
+}
+
 func TestPerMetricSeriesLimit(t *testing.T) {
 	db := openTest(t, Options{InMemory: true, MaxSeriesPerMetric: 2})
 	app := db.Appender()

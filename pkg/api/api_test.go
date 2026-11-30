@@ -12,6 +12,7 @@ import (
 
 	"github.com/nicktill/tinyobs/pkg/labels"
 	"github.com/nicktill/tinyobs/pkg/promql"
+	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
 )
 
@@ -203,5 +204,44 @@ func TestParseTime(t *testing.T) {
 		if got, err := parseDuration(in); err != nil || got != want {
 			t.Errorf("parseDuration(%q) = %v %v", in, got, err)
 		}
+	}
+}
+
+func TestTargets(t *testing.T) {
+	db, err := tsdb.Open(tsdb.Options{InMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	mux := http.NewServeMux()
+	(&API{DB: db, Engine: promql.NewEngine(db, promql.EngineOptions{}), Targets: func() []scrape.TargetStatus {
+		return []scrape.TargetStatus{{
+			Job: "node", URL: "http://host:9100/metrics", Health: scrape.HealthDown, LastError: "connection refused",
+			Labels:       labels.FromStrings("job", "node", "instance", "host:9100"),
+			LastDuration: 1500 * time.Millisecond, ScrapeInterval: 15 * time.Second, ScrapeTimeout: 10 * time.Second,
+		}}
+	}}).Register(mux)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	_, body := get(t, srv, "/api/v1/targets", nil)
+	active := body["data"].(map[string]any)["activeTargets"].([]any)
+	if len(active) != 1 {
+		t.Fatalf("activeTargets = %v", active)
+	}
+	tg := active[0].(map[string]any)
+	if tg["health"] != "down" || tg["lastError"] != "connection refused" || tg["scrapePool"] != "node" ||
+		tg["scrapeUrl"] != "http://host:9100/metrics" || tg["lastScrapeDuration"] != 1.5 || tg["scrapeInterval"] != "15s" {
+		t.Errorf("target = %v", tg)
+	}
+	if l := tg["labels"].(map[string]any); l["instance"] != "host:9100" || l["job"] != "node" {
+		t.Errorf("labels = %v", l)
+	}
+	_, body = get(t, srv, "/api/v1/targets", url.Values{"state": {"dropped"}})
+	if n := len(body["data"].(map[string]any)["activeTargets"].([]any)); n != 0 {
+		t.Errorf("state=dropped returned %d active targets", n)
+	}
+	if code, _ := get(t, srv, "/api/v1/targets", url.Values{"state": {"bogus"}}); code != 400 {
+		t.Errorf("invalid state: code %d", code)
 	}
 }

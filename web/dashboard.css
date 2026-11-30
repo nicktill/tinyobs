@@ -149,6 +149,20 @@ button.primary:hover { background: var(--accent); color: var(--on-accent); borde
 .metric-value { display: flex; gap: 20px; font: 400 12px var(--mono); color: var(--fg); font-variant-numeric: tabular-nums; }
 .value-label { color: var(--faint); margin-right: 6px; }
 
+/* targets */
+.targets-table { width: 100%; border-collapse: collapse; margin-top: 16px; font: 400 12px var(--mono); font-variant-numeric: tabular-nums; }
+.targets-table th { text-align: left; font-weight: 400; color: var(--faint); padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); }
+.targets-table td { padding: 12px 12px 12px 0; border-bottom: 1px solid var(--rule); vertical-align: top; color: var(--soft); }
+.targets-table td.endpoint { color: var(--fg); word-break: break-all; }
+.targets-table .target-error { color: var(--bad); margin-top: 6px; word-break: break-word; }
+.health { display: inline-flex; align-items: center; gap: 6px; }
+.health::before { content: ""; width: 6px; height: 6px; background: var(--faint); }
+.health.up { color: var(--good); }
+.health.up::before { background: var(--good); }
+.health.down { color: var(--bad); }
+.health.down::before { background: var(--bad); }
+.targets-wrap { overflow-x: auto; }
+
 /* states */
 .loading, .empty-state { padding: 96px 0; text-align: center; font: 400 13px var(--mono); color: var(--muted); }
 .loading::after { content: "▮"; color: var(--accent); margin-left: 6px; animation: blink 1.1s steps(1) infinite; }

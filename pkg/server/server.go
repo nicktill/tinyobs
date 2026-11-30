@@ -7,15 +7,19 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/nicktill/tinyobs/pkg/api"
 	"github.com/nicktill/tinyobs/pkg/promql"
+	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
+	"github.com/nicktill/tinyobs/web"
 )
 
 // Version is the TinyObs version, set at build time with -ldflags.
@@ -30,7 +34,11 @@ type Config struct {
 	// MaxSeriesPerMetric caps series per metric name; see tsdb.Options.
 	MaxSeriesPerMetric int
 	MemoryMB           int64
-	WebDir             string // static UI files
+	// WebDir serves the dashboard from disk instead of the copy compiled
+	// into the binary, so edits show up on reload. For UI development.
+	WebDir string
+	// Scrape lists targets to pull metrics from. Nil means none.
+	Scrape *scrape.Config
 	// AuthToken, when set, is required as "Authorization: Bearer <token>"
 	// on the write endpoints. Reads stay open so the dashboard and Grafana
 	// work unchanged; bind to localhost or a private network to protect them.
@@ -44,7 +52,11 @@ type Server struct {
 	log    *slog.Logger
 	db     *tsdb.DB
 	engine *promql.Engine
+	scrape *scrape.Manager
 	http   *http.Server
+
+	httpMetrics *httpMetrics
+	retention   retentionStats
 }
 
 // New opens storage and builds the HTTP handlers.
@@ -63,10 +75,14 @@ func New(cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{
-		cfg:    cfg,
-		log:    cfg.Logger,
-		db:     db,
-		engine: promql.NewEngine(db, promql.EngineOptions{}),
+		cfg:         cfg,
+		log:         cfg.Logger,
+		db:          db,
+		engine:      promql.NewEngine(db, promql.EngineOptions{}),
+		httpMetrics: newHTTPMetrics(),
+	}
+	if cfg.Scrape != nil {
+		s.scrape = scrape.NewManager(db, cfg.Scrape, "TinyObs/"+Version, cfg.Logger)
 	}
 	s.http = &http.Server{
 		Addr:              cfg.Listen,
@@ -84,9 +100,17 @@ func (s *Server) DB() *tsdb.DB { return s.db }
 // Handler returns the server's HTTP handler. For tests.
 func (s *Server) Handler() http.Handler { return s.http.Handler }
 
+// Targets returns the state of every scrape target.
+func (s *Server) Targets() []scrape.TargetStatus {
+	if s.scrape == nil {
+		return nil
+	}
+	return s.scrape.Targets()
+}
+
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
-	(&api.API{DB: s.db, Engine: s.engine, BuildInfo: api.BuildInfo{Version: Version}, Auth: s.requireToken}).Register(mux)
+	(&api.API{DB: s.db, Engine: s.engine, BuildInfo: api.BuildInfo{Version: Version}, Auth: s.requireToken, Targets: s.Targets}).Register(mux)
 	mux.HandleFunc("GET /-/healthy", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "TinyObs is Healthy.")
 	})
@@ -95,14 +119,15 @@ func (s *Server) routes() http.Handler {
 	})
 	mux.HandleFunc("GET /metrics", s.selfMetrics)
 	mux.HandleFunc("POST /v1/ingest", s.requireToken(s.ingest))
+	var files fs.FS = web.FS
 	if s.cfg.WebDir != "" {
-		files := http.FileServer(http.Dir(s.cfg.WebDir))
-		mux.Handle("GET /web/", http.StripPrefix("/web/", files))
-		mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
-			http.ServeFile(w, r, s.cfg.WebDir+"/dashboard.html")
-		})
+		files = os.DirFS(s.cfg.WebDir)
 	}
-	return mux
+	mux.Handle("GET /web/", http.StripPrefix("/web/", http.FileServerFS(files)))
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFileFS(w, r, files, "dashboard.html")
+	})
+	return s.httpMetrics.wrap(mux)
 }
 
 // requireToken wraps a write handler with the bearer token check, when a
@@ -139,6 +164,16 @@ func (s *Server) Run(ctx context.Context) error {
 		defer wg.Done()
 		s.retentionLoop(bg)
 	}()
+	if s.scrape != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.scrape.Run(bg)
+		}()
+		for _, t := range s.scrape.Targets() {
+			s.log.Info("scraping", "job", t.Job, "url", t.URL, "interval", t.ScrapeInterval)
+		}
+	}
 
 	errc := make(chan error, 1)
 	go func() { errc <- s.http.Serve(ln) }()
@@ -147,13 +182,15 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 	case err = <-errc:
 	}
+	// Stop scraping before the HTTP server, so a target that is TinyObs
+	// itself isn't recorded as down on the way out.
+	stopBG()
+	wg.Wait()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if serr := s.http.Shutdown(shutdownCtx); serr != nil {
 		s.log.Warn("http shutdown", "err", serr)
 	}
-	stopBG()
-	wg.Wait()
 	if cerr := s.db.Close(); cerr != nil {
 		s.log.Error("closing storage", "err", cerr)
 	}
@@ -167,7 +204,9 @@ func (s *Server) Run(ctx context.Context) error {
 func (s *Server) retentionLoop(ctx context.Context) {
 	apply := func() {
 		start := time.Now()
-		if err := s.db.ApplyRetention(); err != nil {
+		err := s.db.ApplyRetention()
+		s.retention.record(time.Since(start), err)
+		if err != nil {
 			s.log.Error("retention failed", "err", err)
 			return
 		}

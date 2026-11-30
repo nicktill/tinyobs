@@ -25,6 +25,15 @@
     const withoutName = (m) => { const l = { ...m }; delete l.__name__; return l; };
     const seconds = (iso, fallback) => (iso ? Date.parse(iso) : fallback) / 1000;
 
+    // Metadata is keyed by metric family: http_request_duration_seconds,
+    // not its _bucket, _sum and _count series.
+    function typeOf(meta, name) {
+        if (meta[name]) return meta[name][0]?.type;
+        const family = name.replace(/_(bucket|sum|count)$/, '');
+        const t = meta[family]?.[0]?.type;
+        return t === 'histogram' || t === 'summary' ? t : undefined;
+    }
+
     // Latest value of every series with data in the last hour of [start, end].
     // Capped at an hour so wide ranges don't load every stored sample just to
     // keep the last one; charts still query the full range.
@@ -38,12 +47,37 @@
         ]);
         const metrics = data.result.map((s) => ({
             name: s.metric.__name__,
-            type: meta[s.metric.__name__]?.[0]?.type,
+            type: typeOf(meta, s.metric.__name__),
             value: parseFloat(s.value[1]),
             labels: withoutName(s.metric),
             timestamp: new Date(end * 1000).toISOString(),
         }));
         return { metrics, count: metrics.length };
+    }
+
+    // The quantiles a histogram family is charted as, and the PromQL for one
+    // of them: per service, across every other label, from the buckets' rate.
+    const QUANTILES = [0.5, 0.9, 0.99];
+    window.quantileQuery = (family, q, window = '5m', endpoint) => {
+        const sel = (extra) => `{__name__=${JSON.stringify(family + '_bucket')}${extra}}`;
+        const rate = endpoint
+            ? `rate(${sel(`, path=${JSON.stringify(endpoint)}`)}[${window}]) or rate(${sel(`, endpoint=${JSON.stringify(endpoint)}`)}[${window}])`
+            : `rate(${sel('')}[${window}])`;
+        return `histogram_quantile(${q}, sum by (le, service, job) (${rate}))`;
+    };
+
+    // A histogram family over [start, end] as p50/p90/p99 lines. Raw bucket
+    // rates are what is stored, but nobody reads latency that way.
+    async function quantiles(family, start, end, step, endpoint) {
+        const window = `${Math.max(300, 4 * step)}s`;
+        const results = await Promise.all(QUANTILES.map((q) =>
+            prom('query_range', { query: quantileQuery(family, q, window, endpoint), start, end, step })));
+        return results.flatMap((data, i) => data.result.map((s) => ({
+            metric: family,
+            labels: { ...s.metric, quantile: 'p' + QUANTILES[i] * 100 },
+            points: s.values.map(([t, v]) => ({ t: Math.round(t * 1000), v: parseFloat(v) }))
+                .filter((p) => !Number.isNaN(p.v)),
+        })));
     }
 
     // One metric's series over [start, end], at most maxPoints per series.
@@ -53,6 +87,9 @@
         const start = seconds(q.get('start'), Date.now() - 3600e3);
         const maxPoints = parseInt(q.get('maxPoints') || '1000', 10);
         const step = Math.max(15, Math.ceil((end - start) / maxPoints));
+        if (q.get('histogram')) {
+            return { metric: name, data: await quantiles(name, start, end, step, q.get('endpoint')) };
+        }
         const selector = `{__name__=${JSON.stringify(name)}}`;
         const query = isCounter(name) ? `rate(${selector}[${Math.max(300, 4 * step)}s])` : selector;
         const data = await prom('query_range', { query, start, end, step });

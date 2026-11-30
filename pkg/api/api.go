@@ -20,6 +20,7 @@ import (
 
 	"github.com/nicktill/tinyobs/pkg/labels"
 	"github.com/nicktill/tinyobs/pkg/promql"
+	"github.com/nicktill/tinyobs/pkg/scrape"
 	"github.com/nicktill/tinyobs/pkg/tsdb"
 )
 
@@ -41,6 +42,8 @@ type API struct {
 	Now       func() time.Time
 	// Auth wraps write handlers (remote write). Nil means no check.
 	Auth func(http.HandlerFunc) http.HandlerFunc
+	// Targets lists scrape targets for /api/v1/targets. Nil means none.
+	Targets func() []scrape.TargetStatus
 }
 
 // Register adds the API routes to mux.
@@ -55,6 +58,7 @@ func (a *API) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/metadata", a.metadata)
 	mux.HandleFunc("GET /api/v1/status/buildinfo", a.buildInfo)
 	mux.HandleFunc("GET /api/v1/status/tsdb", a.tsdbStatus)
+	mux.HandleFunc("GET /api/v1/targets", a.targets)
 	write := http.HandlerFunc(a.remoteWrite)
 	if a.Auth != nil {
 		write = a.Auth(write)
@@ -454,6 +458,52 @@ func (a *API) tsdbStatus(w http.ResponseWriter, r *http.Request) {
 		"memoryInBytesByLabelName":    []nameValue{},
 		"seriesCountByLabelValuePair": conv(c.SeriesCountByLabelValuePair),
 	})
+}
+
+type targetJSON struct {
+	DiscoveredLabels   map[string]string `json:"discoveredLabels"`
+	Labels             map[string]string `json:"labels"`
+	ScrapePool         string            `json:"scrapePool"`
+	ScrapeURL          string            `json:"scrapeUrl"`
+	GlobalURL          string            `json:"globalUrl"`
+	LastError          string            `json:"lastError"`
+	LastScrape         time.Time         `json:"lastScrape"`
+	LastScrapeDuration float64           `json:"lastScrapeDuration"`
+	Health             scrape.Health     `json:"health"`
+	ScrapeInterval     string            `json:"scrapeInterval"`
+	ScrapeTimeout      string            `json:"scrapeTimeout"`
+	// Not in Prometheus's response: samples in the last scrape.
+	LastSamples int `json:"lastSamples"`
+}
+
+// targets serves /api/v1/targets. TinyObs has only static targets, so none
+// are ever dropped; the state filter is accepted for compatibility.
+func (a *API) targets(w http.ResponseWriter, r *http.Request) {
+	active := []targetJSON{}
+	state := r.URL.Query().Get("state")
+	if state != "" && state != "any" && state != "active" && state != "dropped" {
+		respondError(w, errBadData, fmt.Errorf("invalid state %q", state))
+		return
+	}
+	if a.Targets != nil && state != "dropped" {
+		for _, t := range a.Targets() {
+			active = append(active, targetJSON{
+				DiscoveredLabels:   map[string]string{"__address__": t.Labels.Get("instance"), "job": t.Job},
+				Labels:             t.Labels.Map(),
+				ScrapePool:         t.Job,
+				ScrapeURL:          t.URL,
+				GlobalURL:          t.URL,
+				LastError:          t.LastError,
+				LastScrape:         t.LastScrape,
+				LastScrapeDuration: t.LastDuration.Seconds(),
+				Health:             t.Health,
+				ScrapeInterval:     t.ScrapeInterval.String(),
+				ScrapeTimeout:      t.ScrapeTimeout.String(),
+				LastSamples:        t.LastSamples,
+			})
+		}
+	}
+	respond(w, map[string]any{"activeTargets": active, "droppedTargets": []any{}, "droppedTargetCounts": map[string]int{}})
 }
 
 // Result encoding.

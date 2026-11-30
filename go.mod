@@ -9,6 +9,7 @@ require (
 	github.com/dgraph-io/badger/v4 v4.8.0
 	github.com/klauspost/compress v1.18.0
 	google.golang.org/protobuf v1.36.6
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (

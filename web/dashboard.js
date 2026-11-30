@@ -221,8 +221,69 @@
 
             if (view === 'dashboard') {
                 loadDashboard();
+            } else if (view === 'targets') {
+                loadTargets();
             } else {
                 loadMetrics();
+            }
+        }
+
+        // Targets: the scrape state of every configured target, from
+        // /api/v1/targets, so a target that is failing says why.
+        function escapeHTML(s) {
+            return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        }
+
+        function ago(iso) {
+            const t = Date.parse(iso);
+            if (!t || t < 0) return 'never';
+            const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+            return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
+        }
+
+        async function loadTargets() {
+            const container = document.getElementById('targetsContent');
+            const summary = document.getElementById('targetsSummary');
+            try {
+                const res = await fetch('/api/v1/targets');
+                const body = await res.json();
+                if (body.status !== 'success') throw new Error(body.error || res.statusText);
+                const targets = body.data.activeTargets;
+                if (targets.length === 0) {
+                    summary.textContent = 'no targets';
+                    container.innerHTML = `
+                        <div class="empty-state">
+                            <p>no scrape targets configured</p>
+                            <p>list them in a prometheus.yml-style file and start TinyObs with<br><code>TINYOBS_CONFIG=tinyobs.yml go run ./cmd/server</code></p>
+                        </div>`;
+                    return;
+                }
+                const up = targets.filter((t) => t.health === 'up').length;
+                summary.textContent = `${up}/${targets.length} up`;
+                targets.sort((a, b) => a.scrapePool.localeCompare(b.scrapePool) || a.scrapeUrl.localeCompare(b.scrapeUrl));
+                const rows = targets.map((t) => {
+                    const extra = Object.entries(t.labels)
+                        .filter(([k]) => k !== 'job' && k !== 'instance')
+                        .map(([k, v]) => `${escapeHTML(k)}=${escapeHTML(v)}`).join(' ');
+                    const scraped = t.health === 'unknown' ? 'pending' : ago(t.lastScrape);
+                    return `<tr>
+                        <td>${escapeHTML(t.scrapePool)}</td>
+                        <td class="endpoint">${escapeHTML(t.scrapeUrl)}
+                            ${t.lastError ? `<div class="target-error">${escapeHTML(t.lastError)}</div>` : ''}</td>
+                        <td><span class="health ${escapeHTML(t.health)}">${escapeHTML(t.health)}</span></td>
+                        <td>${escapeHTML(extra || '-')}</td>
+                        <td>${scraped}</td>
+                        <td>${t.health === 'unknown' ? '-' : (t.lastScrapeDuration * 1000).toFixed(1) + ' ms'}</td>
+                        <td>${t.health === 'unknown' ? '-' : t.lastSamples}</td>
+                        <td>${escapeHTML(t.scrapeInterval)}</td>
+                    </tr>`;
+                }).join('');
+                container.innerHTML = `<div class="targets-wrap"><table class="targets-table">
+                    <thead><tr><th>job</th><th>endpoint</th><th>state</th><th>labels</th><th>last scrape</th><th>took</th><th>samples</th><th>every</th></tr></thead>
+                    <tbody>${rows}</tbody></table></div>`;
+            } catch (error) {
+                summary.textContent = '-';
+                container.innerHTML = `<div class="empty-state"><p>failed to load targets: ${escapeHTML(error.message)}</p></div>`;
             }
         }
 
@@ -302,7 +363,7 @@
                     container.innerHTML = `
                         <div class="empty-state">
                             <p>no series in this range</p>
-                            <p>send some with the Go SDK or remote write, or start the example app:<br><code>go run ./cmd/example</code></p>
+                            <p>scrape a /metrics endpoint, send with the Go SDK or remote write, or start the example app:<br><code>go run ./cmd/example</code></p>
                         </div>
                     `;
                     return;
@@ -314,7 +375,7 @@
                 const metricNames = new Set();
 
                 metricsData.forEach(m => {
-                    const service = m.labels?.service || m.labels?.__service || 'default';
+                    const service = serviceOf(m.labels);
                     if (!services[service]) services[service] = [];
                     services[service].push(m);
 
@@ -386,11 +447,7 @@
 
                 // Filter out system metrics if checkbox is checked
                 if (hideSystemMetrics) {
-                    filteredMetrics = filteredMetrics.filter(m =>
-                        !m.name.startsWith('go_') &&
-                        !m.name.startsWith('process_') &&
-                        !m.name.startsWith('runtime_')
-                    );
+                    filteredMetrics = filteredMetrics.filter(m => !isSystemMetric(m.name));
                 }
 
                 if (selectedEndpoint !== 'all') {
@@ -403,12 +460,7 @@
                     filteredMetrics = filteredMetrics.filter(m => m.name === selectedMetricName);
                 }
 
-                // Group metrics by name
-                const grouped = {};
-                filteredMetrics.forEach(m => {
-                    if (!grouped[m.name]) grouped[m.name] = [];
-                    grouped[m.name].push(m);
-                });
+                const grouped = groupForCharts(filteredMetrics);
 
                 if (Object.keys(grouped).length === 0) {
                     return ''; // Skip this service if no metrics match filters
@@ -423,16 +475,20 @@
                 const chartCards = metricsToShow.map(([name, data], idx) => {
                     const chartId = `chart-${service}-${name.replace(/[^a-zA-Z0-9]/g, '-')}-${idx}`;
 
-                    const plotted = isCounter(name) ? 'rate / s' : (data[0]?.type || 'gauge');
+                    const histogram = histogramFamilies.has(name);
+                    const plotted = histogram ? 'p50 · p90 · p99' : isCounter(name) ? 'rate / s' : (data[0]?.type || 'gauge');
+                    const how = histogram ? 'Histogram, charted as latency quantiles over 5m'
+                        : isCounter(name) ? 'Counter, charted as its per-second rate over 5m' : 'Charted as stored';
+                    const count = histogram ? data.filter(m => m.name.endsWith('_count')).length : data.length;
 
                     return `
                         <div class="chart-card" onclick="openChartModal('${name.replace(/'/g, "\\'")}', '${service.replace(/'/g, "\\'")}')">
                             <div class="chart-header">
                                 <div>
                                     <div class="chart-title">${name}</div>
-                                    <div class="chart-subtitle">${data.length} series</div>
+                                    <div class="chart-subtitle">${count} series</div>
                                 </div>
-                                <div class="chart-status" title="${isCounter(name) ? 'Counter, charted as its per-second rate over 5m' : 'Charted as stored'}">${plotted}</div>
+                                <div class="chart-status" title="${how}">${plotted}</div>
                             </div>
                             <div class="chart-wrapper">
                                 <canvas id="${chartId}"></canvas>
@@ -475,11 +531,7 @@
                     let filteredMetrics = metrics;
 
                     if (hideSystemMetrics) {
-                        filteredMetrics = filteredMetrics.filter(m =>
-                            !m.name.startsWith('go_') &&
-                            !m.name.startsWith('process_') &&
-                            !m.name.startsWith('runtime_')
-                        );
+                        filteredMetrics = filteredMetrics.filter(m => !isSystemMetric(m.name));
                     }
 
                     if (selectedEndpoint !== 'all') {
@@ -492,11 +544,7 @@
                         filteredMetrics = filteredMetrics.filter(m => m.name === selectedMetricName);
                     }
 
-                    const grouped = {};
-                    filteredMetrics.forEach(m => {
-                        if (!grouped[m.name]) grouped[m.name] = [];
-                        grouped[m.name].push(m);
-                    });
+                    const grouped = groupForCharts(filteredMetrics);
 
                     const totalMetrics = Object.keys(grouped).length;
                     const isExpanded = expandedServices.has(service);
@@ -504,13 +552,13 @@
 
                     Object.entries(grouped).slice(0, limit).forEach(([name, data], idx) => {
                         const chartId = `chart-${service}-${name.replace(/[^a-zA-Z0-9]/g, '-')}-${idx}`;
-                        renderServiceChart(chartId, name, data, selectedEndpoint, selectedMetricName);
+                        renderServiceChart(chartId, name, service, selectedEndpoint, selectedMetricName);
                     });
                 });
             }, 100);
         }
 
-        async function renderServiceChart(canvasId, metricName, data, selectedEndpoint, selectedMetricName) {
+        async function renderServiceChart(canvasId, metricName, service, selectedEndpoint, selectedMetricName) {
             const canvas = document.getElementById(canvasId);
             if (!canvas) return;
 
@@ -521,16 +569,20 @@
                 const start = new Date(now - hours * 60 * 60 * 1000).toISOString();
                 const end = new Date(now).toISOString();
 
-                // Fetch current data
-                const response = await v1Fetch(`/v1/query/range?metric=${encodeURIComponent(metricName)}&start=${start}&end=${end}&maxPoints=200`);
+                // Fetch current data. Histograms come back as quantiles,
+                // already filtered by endpoint in the query.
+                const histogram = histogramFamilies.has(metricName);
+                const extra = histogram ? `&histogram=1${selectedEndpoint !== 'all' ? '&endpoint=' + encodeURIComponent(selectedEndpoint) : ''}` : '';
+                const response = await v1Fetch(`/v1/query/range?metric=${encodeURIComponent(metricName)}&start=${start}&end=${end}&maxPoints=200${extra}`);
                 if (!response.ok) return;
 
                 const result = await response.json();
                 if (!result.data || result.data.length === 0) return;
 
-                // Filter series based on active filters
-                let filteredSeries = result.data;
-                if (selectedEndpoint !== 'all') {
+                // Only this section's series: the query returns the metric
+                // from every service.
+                let filteredSeries = result.data.filter(series => serviceOf(series.labels) === service);
+                if (selectedEndpoint !== 'all' && !histogram) {
                     filteredSeries = filteredSeries.filter(series =>
                         series.labels?.endpoint === selectedEndpoint || series.labels?.path === selectedEndpoint
                     );
@@ -560,12 +612,12 @@
                     const compareStart = new Date(now - (hours + 24) * 60 * 60 * 1000).toISOString();
                     const compareEnd = new Date(now - 24 * 60 * 60 * 1000).toISOString();
 
-                    const compareResponse = await v1Fetch(`/v1/query/range?metric=${encodeURIComponent(metricName)}&start=${compareStart}&end=${compareEnd}&maxPoints=200`);
+                    const compareResponse = await v1Fetch(`/v1/query/range?metric=${encodeURIComponent(metricName)}&start=${compareStart}&end=${compareEnd}&maxPoints=200${extra}`);
                     if (compareResponse.ok) {
                         const compareResult = await compareResponse.json();
                         if (compareResult.data && compareResult.data.length > 0) {
-                            let compareFilteredSeries = compareResult.data;
-                            if (selectedEndpoint !== 'all') {
+                            let compareFilteredSeries = compareResult.data.filter(series => serviceOf(series.labels) === service);
+                            if (selectedEndpoint !== 'all' && !histogram) {
                                 compareFilteredSeries = compareFilteredSeries.filter(series =>
                                     series.labels?.endpoint === selectedEndpoint || series.labels?.path === selectedEndpoint
                                 );
@@ -665,7 +717,7 @@
         function filterDashboard() {
             const services = {};
             metricsData.forEach(m => {
-                const service = m.labels?.service || m.labels?.__service || 'default';
+                const service = serviceOf(m.labels);
                 if (!services[service]) services[service] = [];
                 services[service].push(m);
             });
@@ -689,7 +741,8 @@
                 const start = new Date(now - hours * 60 * 60 * 1000).toISOString();
                 const end = new Date(now).toISOString();
 
-                const response = await v1Fetch(`/v1/query/range?metric=${encodeURIComponent(metricName)}&start=${start}&end=${end}&maxPoints=500`);
+                const histogram = histogramFamilies.has(metricName);
+                const response = await v1Fetch(`/v1/query/range?metric=${encodeURIComponent(metricName)}&start=${start}&end=${end}&maxPoints=500${histogram ? '&histogram=1' : ''}`);
                 if (!response.ok) throw new Error('Failed to fetch data');
 
                 const result = await response.json();
@@ -698,8 +751,9 @@
                 // Render chart in modal
                 renderModalChart(metricName, result);
 
-                // Pre-fill query editor
-                document.getElementById('queryEditor').value = isCounter(metricName) ? `rate(${metricName}[5m])` : metricName;
+                // Pre-fill the query editor with the PromQL behind the chart.
+                document.getElementById('queryEditor').value = histogram ? quantileQuery(metricName, 0.99)
+                    : isCounter(metricName) ? `rate(${metricName}[5m])` : metricName;
 
                 // Populate metric info
                 populateMetricInfo(metricName, result, service);
@@ -1047,6 +1101,7 @@
                 if (!grouped[key]) {
                     grouped[key] = {
                         name: m.name,
+                        type: m.type,
                         labels: m.labels || {},
                         values: []
                     };
@@ -1057,8 +1112,8 @@
             // Filter
             const filtered = Object.entries(grouped).filter(([key, data]) => {
                 const matchesSearch = data.name.toLowerCase().includes(searchTerm);
-                const matchesType = typeFilter === 'all' || inferMetricType(data.name) === typeFilter;
-                const service = data.labels?.service || data.labels?.__service || 'default';
+                const matchesType = typeFilter === 'all' || metricType(data) === typeFilter;
+                const service = serviceOf(data.labels);
                 const matchesService = serviceFilter === 'all' || service === serviceFilter;
                 return matchesSearch && matchesType && matchesService;
             });
@@ -1095,9 +1150,50 @@
             }).join('');
         }
 
+        // Names of the histogram families seen in the last load. Their
+        // _bucket, _sum and _count series are charted together as quantiles.
+        const histogramFamilies = new Set();
+
+        // Groups series into charts: one per metric name, except that a
+        // histogram's _bucket/_sum/_count series share one chart, keyed by the
+        // family name. Only metrics that declared themselves histograms are
+        // merged; a name ending in _count proves nothing.
+        function groupForCharts(metrics) {
+            const grouped = {};
+            metrics.forEach(m => {
+                let key = m.name;
+                if (m.type === 'histogram' && /_(bucket|sum|count)$/.test(m.name)) {
+                    key = m.name.replace(/_(bucket|sum|count)$/, '');
+                    histogramFamilies.add(key);
+                }
+                if (!grouped[key]) grouped[key] = [];
+                grouped[key].push(m);
+            });
+            return grouped;
+        }
+
+        // Runtime metrics and the series TinyObs writes about each scrape:
+        // useful, but not what a service's section is for.
+        function isSystemMetric(name) {
+            return /^(go_|process_|runtime_|scrape_)/.test(name) || name === 'up';
+        }
+
+        // The group a series is shown under: SDK series carry service,
+        // scraped and remote-written series carry job.
+        function serviceOf(labels) {
+            return labels?.service || labels?.job || 'default';
+        }
+
         function seriesKey(metric) {
             const labels = metric.labels ? JSON.stringify(metric.labels) : '';
             return `${metric.name}${labels}`;
+        }
+
+        // The type the metric declared (scrape TYPE line, SDK, remote write
+        // metadata); the name is only a fallback for metrics that sent none.
+        function metricType(m) {
+            if (m.type && m.type !== 'unknown') return m.type;
+            return inferMetricType(m.name);
         }
 
         function inferMetricType(name) {
@@ -1287,11 +1383,19 @@
                     switchView('explore');
                 }
 
+                // G for Targets view
+                if ((e.key === 'g' || e.key === 'G') && !isInputField) {
+                    e.preventDefault();
+                    switchView('targets');
+                }
+
                 // R to refresh current view
                 if ((e.key === 'r' || e.key === 'R') && !isInputField) {
                     e.preventDefault();
                     if (currentView === 'dashboard') {
                         refreshDashboard();
+                    } else if (currentView === 'targets') {
+                        loadTargets();
                     } else {
                         refreshMetrics();
                     }
@@ -1330,5 +1434,7 @@
             loadStats();
             if (currentView === 'dashboard') {
                 refreshDashboard();
+            } else if (currentView === 'targets') {
+                loadTargets();
             }
         }, 15000);
