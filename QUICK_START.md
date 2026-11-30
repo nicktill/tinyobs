@@ -38,7 +38,8 @@ make server     # = TINYOBS_CONFIG=tinyobs.yml go run ./cmd/server
 
 Server starts on `http://localhost:8080`. Dashboard is available immediately. `tinyobs.yml`
 tells it to scrape its own `/metrics`; add any other Prometheus endpoint there (it's a subset of
-`prometheus.yml`) and watch it in the **targets** view.
+`prometheus.yml`) and watch it in the **targets** view. `rules.yml` holds alerting rules in
+Prometheus's format; pending and firing alerts show in the **alerts** view.
 
 ### 2. Run the Example App
 ```bash

@@ -25,10 +25,11 @@
   <li><a href="#instrument"><span>03</span>instrument an app</a></li>
   <li><a href="#remote-write"><span>04</span>remote write</a></li>
   <li><a href="#promql"><span>05</span>promql</a></li>
-  <li><a href="#api"><span>06</span>http api</a></li>
-  <li><a href="#config"><span>07</span>configuration</a></li>
-  <li><a href="#limits"><span>08</span>cardinality &amp; retention</a></li>
-  <li><a href="#grafana"><span>09</span>grafana</a></li>
+  <li><a href="#rules"><span>06</span>rules &amp; alerts</a></li>
+  <li><a href="#api"><span>07</span>http api</a></li>
+  <li><a href="#config"><span>08</span>configuration</a></li>
+  <li><a href="#limits"><span>09</span>cardinality &amp; retention</a></li>
+  <li><a href="#grafana"><span>10</span>grafana</a></li>
 </ol></nav>
 
 <main class="content">
@@ -112,8 +113,32 @@ errors.Inc("type", "api_error")</pre></div>
   --data-urlencode 'query=histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))'</pre></div>
 </section>
 
+<section id="rules">
+<h2><span class="n">06</span>Rules &amp; alerts</h2>
+<p>Recording and alerting rules use Prometheus's rule file format, listed under <code>rule_files</code>. The shipped <code>rules.yml</code> alerts on down targets and on TinyObs itself: rejected samples, nearing the series limit, failing retention, failing rules.</p>
+<div class="code"><span class="lang">rules.yml</span><pre>groups:
+  - name: api
+    rules:
+      - record: job:http_errors:ratio5m
+        expr: sum by (job) (rate(http_requests_total{code=~"5.."}[5m]))
+          / sum by (job) (rate(http_requests_total[5m]))
+      - alert: HighErrorRate
+        expr: job:http_errors:ratio5m > 0.05
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.job }} fails {{ $value | humanizePercentage }}"</pre></div>
+<p>Rules in a group run in order at one aligned timestamp, so a rule can use what a recording rule above it just wrote. Alerts go pending, then firing after <code>for</code>, and are stored as <code>ALERTS{alertstate}</code>. Templates support <code>$labels</code>, <code>$value</code>, <code>humanize</code>, <code>humanize1024</code>, <code>humanizeDuration</code>, <code>humanizePercentage</code> and <code>humanizeTimestamp</code>. A rule file with any error, including an unknown template function, stops startup with the file, group and rule named.</p>
+<div class="code"><span class="lang">tinyobs.yml</span><pre>rule_files: [rules.yml]
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: [localhost:9093]</pre></div>
+<p>Firing alerts go to Alertmanager's v2 API, are re-sent every minute while they fire, and are sent once more when they resolve. Delivery runs on a bounded queue, so a slow Alertmanager never delays evaluation; failures and drops are counted on <code>/metrics</code>. Alert state lives in memory: after a restart, a pending alert starts its <code>for</code> again.</p>
+</section>
+
 <section id="api">
-<h2><span class="n">06</span>HTTP API</h2>
+<h2><span class="n">07</span>HTTP API</h2>
 <p>Request parameters, response shapes and error types follow the <a href="https://prometheus.io/docs/prometheus/latest/querying/api/">Prometheus HTTP API</a>.</p>
 <table>
 <tr><th>endpoint</th><th>purpose</th></tr>
@@ -124,6 +149,8 @@ errors.Inc("type", "api_error")</pre></div>
 <tr><td><code>/api/v1/label/&lt;name&gt;/values</code></td><td>Values of one label</td></tr>
 <tr><td><code>/api/v1/metadata</code></td><td>Metric type and help text</td></tr>
 <tr><td><code>/api/v1/targets</code></td><td>Scrape targets, their health and last error</td></tr>
+<tr><td><code>/api/v1/rules</code></td><td>Rule groups, rule health and last error</td></tr>
+<tr><td><code>/api/v1/alerts</code></td><td>Pending and firing alerts</td></tr>
 <tr><td><code>/api/v1/status/tsdb</code></td><td>Series count and the heaviest metrics and labels</td></tr>
 <tr><td><code>POST /api/v1/write</code></td><td>Prometheus remote write 1.0</td></tr>
 <tr><td><code>POST /v1/ingest</code></td><td>Go SDK ingest</td></tr>
@@ -133,11 +160,11 @@ errors.Inc("type", "api_error")</pre></div>
 </section>
 
 <section id="config">
-<h2><span class="n">07</span>Configuration</h2>
+<h2><span class="n">08</span>Configuration</h2>
 <p>Configured with environment variables. Invalid values stop the server at startup rather than falling back to a default.</p>
 <table>
 <tr><th>variable</th><th>default</th><th>description</th></tr>
-<tr><td><code>TINYOBS_CONFIG</code></td><td>unset</td><td>Scrape config, a <code>prometheus.yml</code> subset</td></tr>
+<tr><td><code>TINYOBS_CONFIG</code></td><td>unset</td><td>Config file, a <code>prometheus.yml</code> subset: scrape targets, rule files, Alertmanagers</td></tr>
 <tr><td><code>TINYOBS_LISTEN</code></td><td>127.0.0.1:8080</td><td>Listen address. Loopback by default; the Docker image uses 0.0.0.0:8080</td></tr>
 <tr><td><code>PORT</code></td><td>8080</td><td>Port, when <code>TINYOBS_LISTEN</code> is unset</td></tr>
 <tr><td><code>TINYOBS_AUTH_TOKEN</code></td><td>unset</td><td>Bearer token required on the write endpoints</td></tr>
@@ -150,7 +177,7 @@ errors.Inc("type", "api_error")</pre></div>
 </section>
 
 <section id="limits">
-<h2><span class="n">08</span>Cardinality &amp; retention</h2>
+<h2><span class="n">09</span>Cardinality &amp; retention</h2>
 <p>Every unique label set is a series, and series are what cost memory and disk. TinyObs caps them twice. The global limit bounds the whole server. The per-metric limit stops one runaway label, such as a user ID, from using up the global budget for every other metric.</p>
 <p>Scraped series end as soon as they disappear or their target goes down. Pushed series have no scrape to fail: when a service stops, they keep their last value for the 5-minute lookback window, then drop out of instant queries.</p>
 <p>Retention is time-based and runs hourly, without pausing ingestion. Disk use is predictable:</p>
@@ -164,7 +191,7 @@ curl -s localhost:8080/api/v1/status/tsdb | jq '.data.seriesCountByMetricName'</
 </section>
 
 <section id="grafana">
-<h2><span class="n">09</span>Grafana</h2>
+<h2><span class="n">10</span>Grafana</h2>
 <p>Add a <strong>Prometheus</strong> data source with the URL <code>http://localhost:8080</code> (from a container, <code>http://host.docker.internal:8080</code>). Existing dashboards work, as long as their queries stay within the supported PromQL above.</p>
 </section>
 </main>
@@ -175,6 +202,7 @@ curl -s localhost:8080/api/v1/status/tsdb | jq '.data.seriesCountByMetricName'</
   <li><a href="#instrument">Instrument an app</a></li>
   <li><a href="#remote-write">Remote write</a></li>
   <li><a href="#promql">PromQL</a></li>
+  <li><a href="#rules">Rules &amp; alerts</a></li>
   <li><a href="#api">HTTP API</a></li>
   <li><a href="#config">Configuration</a></li>
   <li><a href="#limits">Cardinality &amp; retention</a></li>

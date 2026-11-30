@@ -11,9 +11,10 @@
 ![TinyObs dashboard](screenshots/dashboard.png)
 
 TinyObs is one Go binary with an embedded store and dashboard. It scrapes `/metrics` endpoints from a
-`prometheus.yml`-style config, speaks PromQL (verified against Prometheus's own test suite), serves the
-Prometheus HTTP API so Grafana works unchanged, accepts remote write, and enforces real cardinality
-and retention limits. The whole thing is about 6,600 lines of Go.
+`prometheus.yml`-style config, speaks PromQL (verified against Prometheus's own test suite), evaluates
+recording and alerting rules and sends alerts to Alertmanager, serves the Prometheus HTTP API so Grafana
+works unchanged, accepts remote write, and enforces real cardinality and retention limits. The whole
+thing is about 7,600 lines of Go.
 
 ## Quick start
 
@@ -32,13 +33,15 @@ open http://localhost:8080  # dashboard
 
 | Package | Lines | What it does |
 |---|---:|---|
-| `pkg/promql` | 2,672 | Lexer, parser and evaluator, checked against upstream `promqltest` |
+| `pkg/promql` | 2,662 | Lexer, parser and evaluator, checked against upstream `promqltest` |
 | `pkg/tsdb` | 881 | BadgerDB storage, label index, retention, cardinality limits |
 | `pkg/sdk` | 875 | Go client: counters, gauges, histograms, HTTP middleware |
-| `pkg/api` | 727 | Prometheus HTTP API and remote write |
-| `pkg/scrape` | 658 | Scrape loops, text-format parser, staleness, `prometheus.yml` subset |
-| `pkg/server` | 452 | Wiring, retention, request metrics, `/metrics` self-monitoring |
-| `pkg/labels` | 308 | Label sets, matchers, validation |
+| `pkg/rules` | 828 | Recording and alerting rules, templates, Alertmanager notifications |
+| `pkg/api` | 817 | Prometheus HTTP API and remote write |
+| `pkg/server` | 480 | Wiring, retention, request metrics, `/metrics` self-monitoring |
+| `pkg/scrape` | 459 | Scrape loops, text-format parser, staleness |
+| `pkg/labels` | 322 | Label sets, matchers, validation |
+| `pkg/config` | 266 | The `prometheus.yml` subset, strictly validated |
 
 Lines of Go excluding tests, comments and blank lines. `web/` holds the dashboard (compiled into the
 binary, with Chart.js vendored, so it works offline), `site/` the website.
@@ -116,6 +119,7 @@ The dashboard's chart view takes any PromQL expression too:
 | `/api/v1/series`, `/api/v1/labels`, `/api/v1/label/<name>/values` | Series and label discovery |
 | `/api/v1/metadata` | Metric type and help text |
 | `/api/v1/targets` | Scrape targets: health, last error, duration |
+| `/api/v1/rules`, `/api/v1/alerts` | Rule health and errors; pending and firing alerts |
 | `/api/v1/status/tsdb`, `/api/v1/status/buildinfo` | Heaviest metrics and labels, version |
 | `POST /api/v1/write` | Prometheus remote write 1.0 |
 | `POST /v1/ingest` | Go SDK ingest |
@@ -132,6 +136,39 @@ Prometheus's test suite). Anything else is an explicit "not supported" error, ne
 - Not supported: native histograms, the `@` modifier, duration expressions, `count_values`,
   `limitk`, `holt_winters`, `sort_by_label`.
 
+## Rules and alerts
+
+Rule files use Prometheus's format, listed under `rule_files` in the config. The shipped
+[`rules.yml`](rules.yml) alerts on down targets and on TinyObs itself: rejected samples, nearing the
+series limit, failing retention, failing rules.
+
+```yaml
+groups:
+  - name: api
+    rules:
+      - record: job:http_errors:ratio5m
+        expr: sum by (job) (rate(http_requests_total{code=~"5.."}[5m])) / sum by (job) (rate(http_requests_total[5m]))
+      - alert: HighErrorRate
+        expr: job:http_errors:ratio5m > 0.05
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.job }} is failing {{ $value | humanizePercentage }} of requests"
+```
+
+Evaluation follows Prometheus. Rules in a group run in order at one aligned timestamp, so a rule can
+use the series a recording rule above it just wrote. Alerts go pending, then firing after `for`, and
+are stored as `ALERTS{alertstate}`. Series a rule stops producing get staleness markers. A file that
+fails to parse, uses an unknown template function, or sets something TinyObs doesn't implement
+(`keep_firing_for`, `limit`) stops startup with the file, group and rule named, so a typo can't
+silently disable an alert.
+
+With `alerting.alertmanagers` set, firing alerts are posted to Alertmanager's v2 API, re-sent every
+minute while firing, and sent once more when they resolve. Sending happens on a bounded queue, so a
+slow Alertmanager never delays evaluation. The dashboard's **alerts** view shows pending and firing
+alerts, and every rule's last error. Alert state is kept in memory: after a restart, a pending alert
+starts its `for` again.
+
 ## Guardrails
 
 - **Cardinality.** A global series cap and a per-metric cap, so one runaway label is rejected on its
@@ -146,13 +183,15 @@ Prometheus's test suite). Anything else is an explicit "not supported" error, ne
   capped at 64 MiB.
 
 **Self-monitoring.** `/metrics` reports series against both limits, rejected samples by reason,
-request latency per route (`tinyobs_http_request_duration_seconds`), and retention health. The default
-`tinyobs.yml` scrapes TinyObs itself, so these are queryable in its own dashboard:
+request latency per route (`tinyobs_http_request_duration_seconds`), retention health, rule
+evaluation failures and Alertmanager delivery. The default `tinyobs.yml` scrapes TinyObs itself and
+loads `rules.yml`, which alerts on these:
 
 ```promql
-rate(tinyobs_samples_rejected_total[5m]) > 0                     # data is being dropped
-tinyobs_series / tinyobs_series_limit > 0.8                      # about to be
-time() - tinyobs_retention_last_success_timestamp_seconds > 7200 # disk will grow
+rate(tinyobs_samples_rejected_total[5m]) > 0          # data is being dropped
+tinyobs_series / tinyobs_series_limit > 0.8           # about to be
+increase(tinyobs_retention_failures_total[3h]) > 0    # disk will grow
+rate(tinyobs_rule_evaluation_failures_total[5m]) > 0  # an alert can't fire
 histogram_quantile(0.99, sum by (le, handler) (rate(tinyobs_http_request_duration_seconds_bucket[5m])))
 ```
 
@@ -160,7 +199,7 @@ histogram_quantile(0.99, sum by (le, handler) (rate(tinyobs_http_request_duratio
 
 | Variable | Default | Description |
 |---|---|---|
-| `TINYOBS_CONFIG` | unset | Scrape config file (`prometheus.yml` subset, see `tinyobs.yml`) |
+| `TINYOBS_CONFIG` | unset | Config file: scrape targets, rule files, Alertmanagers (see `tinyobs.yml`) |
 | `TINYOBS_LISTEN` | `127.0.0.1:8080` | Listen address. The Docker image uses `0.0.0.0:8080` |
 | `PORT` | `8080` | Port, when `TINYOBS_LISTEN` is unset |
 | `TINYOBS_AUTH_TOKEN` | unset | Bearer token required on `/api/v1/write` and `/v1/ingest` |

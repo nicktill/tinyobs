@@ -5,7 +5,7 @@ build:
 	go build -o bin/tinyobs-server cmd/server/main.go
 	go build -o bin/tinyobs-example cmd/example/main.go
 
-# Start the server, scraping the targets in tinyobs.yml (itself, by default)
+# Start the server with tinyobs.yml: scrapes itself and evaluates rules.yml
 server:
 	TINYOBS_CONFIG=tinyobs.yml go run ./cmd/server
 
@@ -53,7 +53,7 @@ help:
 	@echo ""
 	@echo "Available commands:"
 	@echo "  Development:"
-	@echo "    make server    - Start the server (port 8080), scraping tinyobs.yml"
+	@echo "    make server    - Start the server (port 8080) with tinyobs.yml and rules.yml"
 	@echo "    make example   - Start the example app (port 3000)"
 	@echo "    make demo      - Start both server and example"
 	@echo "    make build     - Build all binaries"
