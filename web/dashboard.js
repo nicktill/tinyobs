@@ -399,7 +399,7 @@
                     : `failed to load: ${error.message}`;
                 container.innerHTML = `
                     <div class="empty-state">
-                        <p>${errorMsg}</p>
+                        <p>${escapeHTML(errorMsg)}</p>
                         <p>start the server with:<br><code>go run ./cmd/server</code></p>
                     </div>
                 `;
@@ -410,18 +410,18 @@
             // Update service filters
             const serviceFilter = document.getElementById('serviceFilter');
             const exploreServiceFilter = document.getElementById('exploreServiceFilter');
-            const serviceOptions = services.map(s => `<option value="${s}">${s}</option>`).join('');
+            const serviceOptions = services.map(s => `<option value="${escapeHTML(s)}">${escapeHTML(s)}</option>`).join('');
             serviceFilter.innerHTML = '<option value="all">all services</option>' + serviceOptions;
             exploreServiceFilter.innerHTML = '<option value="all">all services</option>' + serviceOptions;
 
             // Update endpoint filter
             const endpointFilter = document.getElementById('endpointFilter');
-            const endpointOptions = endpoints.map(e => `<option value="${e}">${e}</option>`).join('');
+            const endpointOptions = endpoints.map(e => `<option value="${escapeHTML(e)}">${escapeHTML(e)}</option>`).join('');
             endpointFilter.innerHTML = '<option value="all">all endpoints</option>' + endpointOptions;
 
             // Update metric name filter
             const metricNameFilter = document.getElementById('metricNameFilter');
-            const metricOptions = metricNames.map(m => `<option value="${m}">${m}</option>`).join('');
+            const metricOptions = metricNames.map(m => `<option value="${escapeHTML(m)}">${escapeHTML(m)}</option>`).join('');
             metricNameFilter.innerHTML = '<option value="all">all metrics</option>' + metricOptions;
         }
 
@@ -441,7 +441,7 @@
                 return;
             }
 
-            container.innerHTML = servicesToShow.map(([service, metrics]) => {
+            container.innerHTML = servicesToShow.map(([service, metrics], sIdx) => {
                 // Apply filters
                 let filteredMetrics = metrics;
 
@@ -473,7 +473,8 @@
                 const hasMore = totalMetrics > limit;
 
                 const chartCards = metricsToShow.map(([name, data], idx) => {
-                    const chartId = `chart-${service}-${name.replace(/[^a-zA-Z0-9]/g, '-')}-${idx}`;
+                    // Positional, so no label value ever lands in an attribute.
+                    const chartId = `chart-${sIdx}-${idx}`;
 
                     const histogram = histogramFamilies.has(name);
                     const plotted = histogram ? 'p50 · p90 · p99' : isCounter(name) ? 'rate / s' : (data[0]?.type || 'gauge');
@@ -482,10 +483,10 @@
                     const count = histogram ? data.filter(m => m.name.endsWith('_count')).length : data.length;
 
                     return `
-                        <div class="chart-card" onclick="openChartModal('${name.replace(/'/g, "\\'")}', '${service.replace(/'/g, "\\'")}')">
+                        <div class="chart-card" data-metric="${escapeHTML(name)}" data-service="${escapeHTML(service)}" onclick="openChartModal(this.dataset.metric, this.dataset.service)">
                             <div class="chart-header">
                                 <div>
-                                    <div class="chart-title">${name}</div>
+                                    <div class="chart-title">${escapeHTML(name)}</div>
                                     <div class="chart-subtitle">${count} series</div>
                                 </div>
                                 <div class="chart-status" title="${how}">${plotted}</div>
@@ -499,18 +500,18 @@
 
                 const showMoreButton = hasMore ? `
                     <div style="text-align: center; padding: 8px 0 4px;">
-                        <button class="primary" onclick="expandService('${service}')">
+                        <button class="primary" data-service="${escapeHTML(service)}" onclick="expandService(this.dataset.service)">
                             show ${totalMetrics - limit} more
                         </button>
                     </div>
                 ` : '';
 
                 return `
-                    <div class="service-section" id="service-${service}">
-                        <div class="service-header" onclick="toggleService('${service}')">
+                    <div class="service-section" id="service-${escapeHTML(service)}">
+                        <div class="service-header" onclick="toggleService(this)">
                             <h3>
                                 <span class="service-icon"></span>
-                                ${service}
+                                ${escapeHTML(service)}
                                 <span class="badge">${totalMetrics} metrics</span>
                                 ${hasMore && !isExpanded ? `<span class="badge">showing ${limit} of ${totalMetrics}</span>` : ''}
                             </h3>
@@ -526,7 +527,7 @@
 
             // Render charts after DOM update
             setTimeout(() => {
-                servicesToShow.forEach(([service, metrics]) => {
+                servicesToShow.forEach(([service, metrics], sIdx) => {
                     // Apply the same filters when rendering charts
                     let filteredMetrics = metrics;
 
@@ -551,7 +552,8 @@
                     const limit = isExpanded ? totalMetrics : chartsPerService;
 
                     Object.entries(grouped).slice(0, limit).forEach(([name, data], idx) => {
-                        const chartId = `chart-${service}-${name.replace(/[^a-zA-Z0-9]/g, '-')}-${idx}`;
+                        // Positional, so no label value ever lands in an attribute.
+                        const chartId = `chart-${sIdx}-${idx}`;
                         renderServiceChart(chartId, name, service, selectedEndpoint, selectedMetricName);
                     });
                 });
@@ -709,9 +711,8 @@
             filterDashboard();
         }
 
-        function toggleService(service) {
-            const section = document.getElementById(`service-${service}`);
-            section.classList.toggle('collapsed');
+        function toggleService(header) {
+            header.closest('.service-section').classList.toggle('collapsed');
         }
 
         function filterDashboard() {
@@ -881,11 +882,11 @@
             grid.innerHTML = `
                 <div class="metric-info-item">
                     <div class="metric-info-label">Metric Name</div>
-                    <div class="metric-info-value">${metricName}</div>
+                    <div class="metric-info-value">${escapeHTML(metricName)}</div>
                 </div>
                 <div class="metric-info-item">
                     <div class="metric-info-label">Service</div>
-                    <div class="metric-info-value">${service || 'N/A'}</div>
+                    <div class="metric-info-value">${escapeHTML(service || 'N/A')}</div>
                 </div>
                 <div class="metric-info-item">
                     <div class="metric-info-label">Series Count</div>
@@ -1069,7 +1070,7 @@
                 const start = new Date(now - hours * 60 * 60 * 1000).toISOString();
                 const end = new Date(now).toISOString();
 
-                const response = await v1Fetch(`/v1/query?start=${start}&end=${end}`);
+                const response = await v1Fetch(`/v1/query?start=${start}&end=${end}&values=1`);
                 if (!response.ok) throw new Error('Query failed');
 
                 const data = await response.json();
@@ -1126,23 +1127,22 @@
             browser.innerHTML = filtered.map(([key, data]) => {
                 const latest = data.values[data.values.length - 1];
                 const isSelected = selectedMetrics.has(key);
-                const escapedKey = key.replace(/"/g, '&quot;');
 
                 const labelsHtml = Object.keys(data.labels).length > 0
                     ? Object.entries(data.labels)
                         .filter(([k]) => !k.startsWith('__'))
-                        .map(([k, v]) => `<div class="label"><span class="label-key">${k}</span>=<span class="label-value">"${v}"</span></div>`)
+                        .map(([k, v]) => `<div class="label"><span class="label-key">${escapeHTML(k)}</span>=<span class="label-value">"${escapeHTML(v)}"</span></div>`)
                         .join('')
                     : '<div class="label">no labels</div>';
 
                 return `
-                    <div class="metric-row ${isSelected ? 'selected' : ''}" data-key="${escapedKey}" onclick="toggleMetric(this, '${escapedKey}')">
+                    <div class="metric-row ${isSelected ? 'selected' : ''}" data-key="${escapeHTML(key)}" onclick="toggleMetric(this, this.dataset.key)">
                         <div class="metric-content">
-                            <div class="metric-name">${data.name}</div>
+                            <div class="metric-name">${escapeHTML(data.name)}</div>
                             <div class="metric-labels">${labelsHtml}</div>
                             <div class="metric-value">
-                                <div><span class="value-label">latest</span>${formatValue(latest.value)}</div>
-                                <div><span class="value-label">samples</span>${data.values.length}</div>
+                                <div><span class="value-label">latest</span>${latest.value === undefined ? '<span title="no sample in the last 5 minutes">-</span>' : escapeHTML(formatValue(latest.value))}</div>
+                                <div><span class="value-label">type</span>${escapeHTML(metricType(data))}</div>
                             </div>
                         </div>
                     </div>
@@ -1202,8 +1202,7 @@
             return 'gauge';
         }
 
-        function toggleMetric(element, key) {
-            const decodedKey = key.replace(/&quot;/g, '"');
+        function toggleMetric(element, decodedKey) {
 
             if (selectedMetrics.has(decodedKey)) {
                 selectedMetrics.delete(decodedKey);

@@ -34,22 +34,31 @@
         return t === 'histogram' || t === 'summary' ? t : undefined;
     }
 
-    // Latest value of every series with data in the last hour of [start, end].
-    // Capped at an hour so wide ranges don't load every stored sample just to
-    // keep the last one; charts still query the full range.
+    const labelKey = (m) => JSON.stringify(Object.entries(m).sort());
+
+    // Every series with data in [start, end], from /api/v1/series, which
+    // answers from the in-memory index without reading a sample. The
+    // dashboard polls this every 15s; loading samples here instead (as
+    // last_over_time over the range did) cost ~1s at 10k series and exceeded
+    // the query sample limit beyond ~20k.
+    //
+    // With values=1 (Explore), each series also gets its current value from
+    // an instant query, which reads only the 5-minute lookback window.
     async function latest(q) {
         const end = seconds(q.get('end'), Date.now());
         const start = seconds(q.get('start'), Date.now() - 3600e3);
-        const window = Math.max(1, Math.min(3600, Math.ceil(end - start)));
-        const [data, meta] = await Promise.all([
-            prom('query', { query: `last_over_time({__name__=~".+"}[${window}s])`, time: end }),
+        const all = '{__name__=~".+"}';
+        const [series, meta, current] = await Promise.all([
+            prom('series', { 'match[]': all, start, end }),
             prom('metadata', {}).catch(() => ({})),
+            q.get('values') ? prom('query', { query: all, time: end }) : null,
         ]);
-        const metrics = data.result.map((s) => ({
-            name: s.metric.__name__,
-            type: typeOf(meta, s.metric.__name__),
-            value: parseFloat(s.value[1]),
-            labels: withoutName(s.metric),
+        const values = new Map((current?.result || []).map((s) => [labelKey(s.metric), parseFloat(s.value[1])]));
+        const metrics = series.map((m) => ({
+            name: m.__name__,
+            type: typeOf(meta, m.__name__),
+            value: values.get(labelKey(m)),
+            labels: withoutName(m),
             timestamp: new Date(end * 1000).toISOString(),
         }));
         return { metrics, count: metrics.length };
